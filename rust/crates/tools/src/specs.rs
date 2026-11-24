@@ -188,7 +188,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "grep_search",
-            description: "Search file contents with a regex pattern.",
+            description: "Search file contents with a regex pattern. Skips .git, .claw, node_modules, target, dist, .build and coverage below the searched path (search inside one by naming it as the path).",
             input_schema: json!({
                 "type": "object",
                 "properties": {

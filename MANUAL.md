@@ -1184,6 +1184,11 @@ of smaller local models:
   chat transcripts, keys), and to search the project instead. The same call
   made again runs. (In a test, a goal round spent 12 minutes grepping `~`
   and came back with lines of Claude Code's transcripts.)
+- **Searches skip claw's own state:** `grep_search` over a folder skips
+  `.claw` (session logs hold whole conversations, so they matched every
+  name the model had talked about), `.git`, `node_modules`, `target`,
+  `dist`, `.build` and `coverage`. Name one of them as the path to search
+  inside it.
 - **Instruction edits seen:** when `CLAUDE.md`, `AGENTS.md` or another
   instruction file changes, is added or is removed during a session, the next
   message tells the model the new version (the system prompt is built once,
