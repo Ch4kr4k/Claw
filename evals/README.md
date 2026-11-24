@@ -47,3 +47,33 @@ pass on `solution/`; `python -m unittest tests.test_run_evals` runs it, and
 the whole pipeline with a fake claw. Add tasks whose check a correct
 solution can't miss and a wrong one can't pass, and keep them small: a
 local model takes minutes per task.
+
+## Optimizing the harness
+
+`scripts/optimize-harness.py` closes the loop (step 4 in `TODO.md`):
+
+```sh
+scripts/optimize-harness.py --model local/cybertiel-35b-a3b \
+    --rounds 3 --repeat 2 --holdout csv-answer [--engineer-model <stronger model>]
+```
+
+1. The suite runs with the starting harness (none, or `--start DIR`): the
+   baseline and current best.
+2. Each round an engineer, claw itself with `--engineer-model`, in a
+   sandboxed workspace, reads the hook protocol, the failed runs (prompt,
+   tool calls, final answer, check output), the earlier rounds and the
+   best harness, and writes a candidate into `candidate/`.
+3. The candidate is rejected if it has no hook, is over 200 KB, names a
+   task, `.eval_check`, `evals/tasks` or `solution/`, or a hook fails,
+   hangs or prints non-JSON on a sample input.
+4. The suite runs with the candidate. It becomes the best when it passes
+   more runs (or as many in under 90% of the time) and no fewer runs of
+   the `--holdout` tasks, whose failures the engineer never sees.
+
+Output in `evals/optimize/<time>/` (git-ignored): `baseline.json`,
+`round-N/` (engineer workspace with its reply, frozen candidate,
+`results.json`, `verdict.json`), `best/` and `report.json`. Every claw run
+and hook is sandboxed (`--sandbox off` to opt out). Six tasks are few:
+with `--repeat 1` one lucky run decides a round, so use `--repeat 2` or
+more, and grow the suite before trusting a winner.
+

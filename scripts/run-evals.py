@@ -216,6 +216,13 @@ def run_claw(args, task, work):
         "output_tokens": usage.get("output_tokens"),
         "model": report.get("model"),
         "claw_error": None if returncode == 0 else (stderr or stdout).strip()[-1000:],
+        # What the model did, for reading failures (and the harness
+        # optimizer): each call shortened, and the start of its answer.
+        "trace": [
+            f"{use.get('name')}: {str(use.get('input'))[:240]}"
+            for use in (report.get("tool_uses") or [])[:60]
+        ],
+        "final_message": str(report.get("message") or "")[:1500],
     }
 
 
@@ -364,7 +371,24 @@ def main(argv=None):
         if shutil.which(args.claw) is None and not Path(args.claw).is_file():
             print(f"claw binary not found: {args.claw}", file=sys.stderr)
             return 2
-        results = []
+    finally:
+        if not args.keep:
+            shutil.rmtree(scratch, ignore_errors=True)
+    results = run_suite(args, tasks)
+    rows = summarize(results)
+    baseline = pass_rates(args.baseline) if args.baseline else None
+    regressions = print_report(rows, baseline)
+    write_results(args, results, rows)
+    return 1 if args.fail_on_regression and regressions else 0
+
+
+def run_suite(args, tasks):
+    """Every task `args.repeat` times; the results, in order. `args` needs
+    claw, model, repeat, timeout, keep, harness and sandbox (resolved as
+    `main` resolves them)."""
+    scratch = Path(tempfile.mkdtemp(prefix="claw-evals-"))
+    results = []
+    try:
         for task in tasks:
             for attempt in range(1, args.repeat + 1):
                 print(f"[{task['name']} #{attempt}] running…", flush=True)
@@ -375,16 +399,18 @@ def main(argv=None):
     finally:
         if not args.keep:
             shutil.rmtree(scratch, ignore_errors=True)
+    return results
 
-    rows = summarize(results)
-    baseline = pass_rates(args.baseline) if args.baseline else None
-    regressions = print_report(rows, baseline)
+
+def write_results(args, results, rows, path=None):
+    """Writes a results file (to `path`, or a new one in `args.out`)."""
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     model = results[0].get("model") or args.model or "default"
     label = model + (f"-{Path(args.harness).name}" if args.harness else "")
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
-    path = out / f"{stamp}-{re.sub(r'[^A-Za-z0-9._-]+', '_', label)}.json"
+    if path is None:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        path = out / f"{stamp}-{re.sub(r'[^A-Za-z0-9._-]+', '_', label)}.json"
     path.write_text(json.dumps({
         "created": stamp,
         "model": model,
@@ -396,7 +422,7 @@ def main(argv=None):
         "results": results,
     }, indent=2) + "\n", encoding="utf-8")
     print(f"results: {path}")
-    return 1 if args.fail_on_regression and regressions else 0
+    return path
 
 
 if __name__ == "__main__":

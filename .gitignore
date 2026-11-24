@@ -55,3 +55,4 @@ rust/.claw.json
 !.gitignore
 # Eval runs (scripts/run-evals.py)
 evals/results/
+evals/optimize/

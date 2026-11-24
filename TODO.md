@@ -73,6 +73,9 @@ Prerequisites before starting:
   **Done 2026-11-24:** `scripts/run-evals.py --sandbox` (on by default with
   `--harness`) runs claw and its hooks under bubblewrap: everything
   read-only, `~/.claw` a throwaway overlay, private `/tmp`, only the task's
-  scratch dir writable, network shared. Next: the loop itself (mine failed
-  runs, have a model write a candidate harness, keep it if the pass rate
-  rises).
+  scratch dir writable, network shared.
+- The loop. **Done 2026-11-24:** `scripts/optimize-harness.py` (baseline,
+  then rounds of: failed runs → engineer claw turn writes a candidate →
+  overfit and smoke checks → sandboxed suite run → keep if more passes and
+  no fewer holdout passes); see `evals/README.md`. Next: more tasks (six
+  are too few to tell a real gain from luck), mined from failed sessions.
