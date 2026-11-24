@@ -18,7 +18,8 @@ A task passes when its check exits 0 in the scratch directory.
   scripts/run-evals.py --only rename --keep     # keep the scratch dirs
   scripts/run-evals.py --baseline evals/results/<earlier>.json
   scripts/run-evals.py --harness evals/harness/example   # a candidate
-                                                # harness (docs/harness-hooks.md)
+                                                # harness (docs/harness-hooks.md),
+                                                # sandboxed (--sandbox auto)
   scripts/run-evals.py --self-test              # checks fail on the
                                                 # workspace, pass on solution/
 
@@ -118,6 +119,38 @@ def last_json_object(text):
     return found
 
 
+def claw_config_home():
+    configured = os.environ.get("CLAW_CONFIG_HOME")
+    if configured:
+        return Path(configured)
+    return Path.home() / ".claw"
+
+
+def sandbox_command(command, work, readable, writable):
+    """`command` under bubblewrap: the whole filesystem read-only (your home
+    and projects included), claw's config home as a throwaway overlay (claw
+    can write sessions and state there; nothing survives the run), a private
+    /tmp, and only `work` plus `writable` files really writable. The network
+    is shared, so the model server stays reachable. `readable` are paths
+    under /tmp that must stay visible (the private /tmp hides the rest)."""
+    prefix = [
+        "bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
+        "--ro-bind", "/", "/",
+        "--dev", "/dev",
+        "--proc", "/proc",
+    ]
+    config_home = claw_config_home()
+    if config_home.is_dir():
+        prefix += ["--overlay-src", str(config_home), "--tmp-overlay", str(config_home)]
+    prefix += ["--tmpfs", "/tmp"]
+    for path in readable:
+        prefix += ["--ro-bind", str(path), str(path)]
+    for path in [work, *writable]:
+        prefix += ["--bind", str(path), str(path)]
+    prefix += ["--setenv", "TMPDIR", "/tmp", "--chdir", str(work), "--"]
+    return prefix + command
+
+
 def run_claw(args, task, work):
     command = [args.claw, "--permission-mode", task.get("permission_mode", "workspace-write")]
     if args.model:
@@ -132,6 +165,16 @@ def run_claw(args, task, work):
     if args.harness:
         env["CLAW_HARNESS_DIR"] = args.harness
         env["CLAW_HARNESS_LOG"] = str(harness_log)
+    if args.sandbox:
+        # claw writes the log itself, from inside the sandbox.
+        harness_log.touch()
+        readable = [Path(args.claw)] + ([Path(args.harness)] if args.harness else [])
+        command = sandbox_command(
+            command,
+            work,
+            readable=[path for path in readable if str(path).startswith("/tmp/")],
+            writable=[harness_log] if args.harness else [],
+        )
     started = time.monotonic()
     try:
         done = subprocess.run(
@@ -152,6 +195,8 @@ def run_claw(args, task, work):
     report = last_json_object(stdout) or {}
     usage = report.get("usage") or {}
     hook_calls = {}
+    if harness_log.is_file() and not args.harness:
+        harness_log.unlink()
     if harness_log.is_file():
         for line in harness_log.read_text(encoding="utf-8").splitlines():
             try:
@@ -276,6 +321,11 @@ def main(argv=None):
     parser.add_argument("--timeout", type=int, default=900, help="seconds per claw run unless a task sets timeout_secs")
     parser.add_argument("--keep", action="store_true", help="keep the scratch directories")
     parser.add_argument("--baseline", help="an earlier results file to compare pass rates with")
+    parser.add_argument(
+        "--sandbox", choices=["auto", "on", "off"], default="auto",
+        help="run claw under bubblewrap (read-only system and home, throwaway ~/.claw); "
+             "auto = on with --harness, since a candidate harness is untrusted code",
+    )
     parser.add_argument("--harness", help="a harness directory to run with (CLAW_HARNESS_DIR; see docs/harness-hooks.md)")
     parser.add_argument("--out", default=str(RESULTS), help="where results files go")
     parser.add_argument("--fail-on-regression", action="store_true", help="exit 1 when a task passes less often than in --baseline")
@@ -286,6 +336,14 @@ def main(argv=None):
     # (rust/target/debug/claw) must not be read from there.
     if os.sep in args.claw:
         args.claw = str(Path(args.claw).resolve())
+    elif shutil.which(args.claw):
+        args.claw = shutil.which(args.claw)
+    if args.sandbox == "auto":
+        args.sandbox = "on" if args.harness else "off"
+    args.sandbox = args.sandbox == "on"
+    if args.sandbox and shutil.which("bwrap") is None and not args.self_test:
+        print("--sandbox needs bubblewrap (bwrap); install it or pass --sandbox off", file=sys.stderr)
+        return 2
     if args.harness:
         if not Path(args.harness).is_dir():
             print(f"harness directory not found: {args.harness}", file=sys.stderr)
@@ -333,6 +391,7 @@ def main(argv=None):
         "claw": args.claw,
         "repeat": args.repeat,
         "harness": args.harness,
+        "sandbox": args.sandbox,
         "summary": rows,
         "results": results,
     }, indent=2) + "\n", encoding="utf-8")

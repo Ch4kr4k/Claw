@@ -69,5 +69,10 @@ Prerequisites before starting:
   `check_action`, `recover` executables in `CLAW_HARNESS_DIR` (JSON in, JSON
   out; a failing hook is skipped), `scripts/run-evals.py --harness DIR`,
   an example in `evals/harness/example/`; see `docs/harness-hooks.md`.
-- A sandboxed runner (bwrap, or a worktree per candidate) so patched
-  harnesses cannot touch the real workspace.
+- A sandboxed runner so patched harnesses cannot touch the real workspace.
+  **Done 2026-11-24:** `scripts/run-evals.py --sandbox` (on by default with
+  `--harness`) runs claw and its hooks under bubblewrap: everything
+  read-only, `~/.claw` a throwaway overlay, private `/tmp`, only the task's
+  scratch dir writable, network shared. Next: the loop itself (mine failed
+  runs, have a model write a candidate harness, keep it if the pass rate
+  rises).

@@ -31,6 +31,17 @@ the model did.
 | `check/` | hidden tests, copied to `.eval_check/` only after claw finishes |
 | `solution/` | a reference solution laid over the workspace by `--self-test` |
 
+## Sandbox
+
+With `--harness` (or `--sandbox on`), each claw run, and so every hook it
+starts, runs under bubblewrap: the whole filesystem read-only (home and
+projects included), claw's config home (`~/.claw`) as a throwaway overlay
+so sessions and state can be written but vanish afterwards, a private
+`/tmp`, and only the task's scratch directory really writable. The network
+is shared (the model server must be reachable). The checks run outside,
+after claw is done. `--sandbox off` runs a harness unconfined; `--sandbox
+on` confines runs without one too. Results record `"sandbox"`.
+
 `--self-test` requires every check to fail on the untouched workspace and
 pass on `solution/`; `python -m unittest tests.test_run_evals` runs it, and
 the whole pipeline with a fake claw. Add tasks whose check a correct

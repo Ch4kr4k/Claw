@@ -4,6 +4,7 @@ task's reference solution (or does nothing)."""
 from __future__ import annotations
 
 import importlib.util
+import shutil
 import io
 import json
 import os
@@ -24,6 +25,9 @@ task=$(basename "$PWD" | sed -e 's/^claw-eval-//' -e 's/-[^-]*$//')
 if [ -z "$FAKE_CLAW_LAZY" ] && [ -d "$FAKE_TASKS/$task/solution" ]; then
     cp -R "$FAKE_TASKS/$task/solution/." .
 fi
+for target in $FAKE_CLAW_ESCAPE; do
+    echo escaped > "$target" 2>/dev/null
+done
 if [ -n "$CLAW_HARNESS_LOG" ]; then
     printf '{"stage":"init_context"}\\n' >> "$CLAW_HARNESS_LOG"
 fi
@@ -109,6 +113,47 @@ class RunEvalsTest(unittest.TestCase):
         finally:
             os.environ.pop('CLAW_HARNESS_DIR', None)
         self.assertEqual(self.results()['results'][0]['harness_calls'], {})
+
+    def escape_targets(self) -> list[Path]:
+        tag = f'.claw-eval-escape-{os.getpid()}'
+        return [
+            REPO_ROOT / 'evals' / 'results' / tag,
+            Path.home() / '.claw' / tag,
+            Path(self.tmp.name) / tag,
+        ]
+
+    def run_escaping(self, sandbox: str, targets: list[Path]) -> None:
+        (REPO_ROOT / 'evals' / 'results').mkdir(parents=True, exist_ok=True)
+        os.environ['FAKE_CLAW_ESCAPE'] = ' '.join(str(target) for target in targets)
+        try:
+            code, output = self.run_main('--only', 'csv-answer', '--sandbox', sandbox)
+        finally:
+            os.environ.pop('FAKE_CLAW_ESCAPE', None)
+        self.assertEqual(code, 0, output)
+        self.assertTrue(self.results()['results'][0]['passed'], 'the work dir stays writable')
+
+    @unittest.skipUnless(shutil.which('bwrap'), 'needs bubblewrap')
+    def test_the_sandbox_keeps_claw_inside_its_scratch_dir(self) -> None:
+        targets = self.escape_targets()
+        try:
+            self.run_escaping('on', targets)
+            for target in targets:
+                self.assertFalse(target.exists(), f'{target} was written from the sandbox')
+            self.assertTrue(self.results()['sandbox'])
+        finally:
+            for target in targets:
+                target.unlink(missing_ok=True)
+
+    def test_without_the_sandbox_the_same_writes_land(self) -> None:
+        # The check above means something: these paths are writable.
+        targets = [self.escape_targets()[0], self.escape_targets()[2]]
+        try:
+            self.run_escaping('off', targets)
+            for target in targets:
+                self.assertTrue(target.exists(), f'{target} not written without a sandbox')
+        finally:
+            for target in targets:
+                target.unlink(missing_ok=True)
 
     def test_last_json_object_skips_notes(self) -> None:
         text = 'warming up {not json}\n{"a": 1}\n{"b": {"c": 2}}\ntrailing'

@@ -41,6 +41,15 @@ approvals, PreToolUse hooks already ran on the original), so a harness can't
 widen what claw may do. A denied call reaches the model as an error result
 ("the harness refused this call: …").
 
+## Running untrusted harnesses
+
+A harness is code. `scripts/run-evals.py --harness DIR` therefore runs claw
+(and with it every hook) under bubblewrap by default: read-only filesystem,
+a throwaway overlay over `~/.claw`, a private `/tmp`, and only the task's
+scratch directory writable (see `evals/README.md`). Setting
+`CLAW_HARNESS_DIR` for your own sessions runs the hooks unconfined, with
+claw's own permissions; use it only for harnesses you have read.
+
 ## Failure is cheap
 
 A hook that exits non-zero, times out, or prints something other than a
