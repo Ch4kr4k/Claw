@@ -77,5 +77,7 @@ Prerequisites before starting:
 - The loop. **Done 2026-11-24:** `scripts/optimize-harness.py` (baseline,
   then rounds of: failed runs → engineer claw turn writes a candidate →
   overfit and smoke checks → sandboxed suite run → keep if more passes and
-  no fewer holdout passes); see `evals/README.md`. Next: more tasks (six
-  are too few to tell a real gain from luck), mined from failed sessions.
+  no fewer holdout passes); see `evals/README.md`. Suite grown to 12
+  tasks, six of them modelled on failures `scripts/mine-sessions.py`
+  found in real sessions. Next: keep mining as sessions accumulate, and
+  run the optimizer with `--repeat 2` or more.

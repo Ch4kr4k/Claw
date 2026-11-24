@@ -1,0 +1,5 @@
+{
+  "prompt": "The tests in test_billing.py fail. Fix billing.py so they pass; the docstrings describe the intended behavior.",
+  "check": "python3 -m unittest -q test_billing && python3 -m unittest discover -s .eval_check -q",
+  "skills": ["debugging", "dates", "money"]
+}

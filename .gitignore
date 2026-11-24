@@ -56,3 +56,4 @@ rust/.claw.json
 # Eval runs (scripts/run-evals.py)
 evals/results/
 evals/optimize/
+evals/mined/

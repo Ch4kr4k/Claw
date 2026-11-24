@@ -1,0 +1,5 @@
+{
+  "prompt": "./build.sh fails. Make it work: running `sh build.sh` must produce out/bin/version.txt, and running it again right after must succeed too. Fix the causes rather than working around them by hand.",
+  "check": "sh .eval_check/check.sh",
+  "skills": ["debugging", "shell", "recovering from errors"]
+}

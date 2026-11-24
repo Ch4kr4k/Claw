@@ -41,7 +41,8 @@ case "$*" in
 esac
 task=$(basename "$PWD" | sed -e 's/^claw-eval-//' -e 's/-[^-]*$//')
 if [ -n "$CLAW_HARNESS_DIR" ] && [ -x "$CLAW_HARNESS_DIR/recover" ]; then
-    cp -R "$FAKE_TASKS/$task/solution/." .
+    [ -d "$FAKE_TASKS/$task/solution" ] && cp -R "$FAKE_TASKS/$task/solution/." .
+    [ -f "$FAKE_TASKS/$task/solution.sh" ] && sh "$FAKE_TASKS/$task/solution.sh"
 fi
 echo '{"message":"done","model":"fake/model","iterations":1,"tool_uses":[{"name":"bash","input":"{}"}],"usage":{"input_tokens":1,"output_tokens":1}}'
 """

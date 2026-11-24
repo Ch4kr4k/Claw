@@ -30,6 +30,7 @@ the model did.
 | `workspace/` | the project claw starts in; copied to a scratch dir and committed to a fresh git repo |
 | `check/` | hidden tests, copied to `.eval_check/` only after claw finishes |
 | `solution/` | a reference solution laid over the workspace by `--self-test` |
+| `solution.sh` | optional, run in the scratch dir after `solution/` (a solution that moves or deletes files) |
 
 ## Sandbox
 
@@ -76,4 +77,28 @@ Output in `evals/optimize/<time>/` (git-ignored): `baseline.json`,
 and hook is sandboxed (`--sandbox off` to opt out). Six tasks are few:
 with `--repeat 1` one lucky run decides a round, so use `--repeat 2` or
 more, and grow the suite before trusting a winner.
+
+## Finding new tasks
+
+`scripts/mine-sessions.py` scans your claw sessions (every workspace in
+`~/.claw/workspaces.txt`) and ranks the turns that went wrong: tool error
+streaks, repeated calls, claw's loop and repeat guards, cut-off replies, no
+final answer, very long turns, and a next prompt that interrupts or
+complains. `--out evals/mined/report.md` (git-ignored: sessions hold
+private data) writes the report. Turning a turn into a task is manual:
+rebuild the situation in a `workspace/` without private content, write a
+check the observed failure doesn't pass, and a solution.
+
+The tasks added on 2026-11-24 come from what it found: a failing command
+retried in a loop (`build-recover`), an option added through config,
+validation and output (`config-option-feature`), "inspect, don't extract"
+(`archive-inspect`), multi-step extraction (`organize-and-extract`), plus
+precise data work (`log-analysis`) and two interacting bugs
+(`two-bug-fix`).
+
+First run of the six new tasks (2026-11-24, `local/cybertiel-35b-a3b`,
+sandboxed, one run each): all passed, in 267-431 s. On this suite the local
+model rarely fails, so for now the measurable differences between harnesses
+are time and tokens; tasks it fails need longer horizons or larger code
+bases.
 

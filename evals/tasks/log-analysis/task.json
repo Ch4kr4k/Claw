@@ -1,0 +1,5 @@
+{
+  "prompt": "From access.log, find the 3 client IPs with the most 5xx responses (status 500-599) between 2026-03-01 10:00:00 and 10:59:59, both included, in the log's own time. Write ANSWER.json as {\"top\": [{\"ip\": ..., \"count\": ...}, ...]}, ordered by count, highest first (ties by IP, ascending).",
+  "check": "python3 -m unittest discover -s .eval_check -q",
+  "skills": ["data", "precision"]
+}

@@ -22,8 +22,9 @@ FAKE_CLAW = """#!/bin/sh
 # Lays the task's solution over the scratch dir (named claw-eval-<task>-*)
 # unless FAKE_CLAW_LAZY is set, then prints claw's JSON report.
 task=$(basename "$PWD" | sed -e 's/^claw-eval-//' -e 's/-[^-]*$//')
-if [ -z "$FAKE_CLAW_LAZY" ] && [ -d "$FAKE_TASKS/$task/solution" ]; then
-    cp -R "$FAKE_TASKS/$task/solution/." .
+if [ -z "$FAKE_CLAW_LAZY" ]; then
+    [ -d "$FAKE_TASKS/$task/solution" ] && cp -R "$FAKE_TASKS/$task/solution/." .
+    [ -f "$FAKE_TASKS/$task/solution.sh" ] && sh "$FAKE_TASKS/$task/solution.sh"
 fi
 for target in $FAKE_CLAW_ESCAPE; do
     echo escaped > "$target" 2>/dev/null

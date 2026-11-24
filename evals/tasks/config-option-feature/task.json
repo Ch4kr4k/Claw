@@ -1,0 +1,5 @@
+{
+  "prompt": "Add a `blur` option to imgtool's config file: a radius in pixels, a whole number from 0 to 50, default 0. When it is above 0 the render plan must include the filter {\"name\": \"blur\", \"radius\": N} in its `filters` list (after any other filters); 0 means no blur filter. A value that is out of range or not a whole number must be rejected the same way other bad values are. Document the option in sample.conf.",
+  "check": "python3 -m unittest discover -s tests -t . -q && python3 -m unittest discover -s .eval_check -q",
+  "skills": ["feature", "multi-file", "config"]
+}

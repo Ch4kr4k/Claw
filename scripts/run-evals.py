@@ -10,6 +10,8 @@ Each task is a directory with:
   check/      hidden files the check uses; copied to .eval_check/ only after
               claw has finished, so the model never sees them
   solution/   a reference solution laid over the workspace (for --self-test)
+  solution.sh optional: run in the scratch dir after solution/ (for a
+              solution that moves or deletes files)
 
 A task passes when its check exits 0 in the scratch directory.
 
@@ -254,10 +256,14 @@ def self_test(tasks, root):
                 problems.append(f"{task['name']}: check passes without any change")
             shutil.rmtree(work / CHECK_DIR, ignore_errors=True)
             solution = task["dir"] / "solution"
-            if not solution.is_dir():
-                problems.append(f"{task['name']}: no solution/ to test the check with")
+            script = task["dir"] / "solution.sh"
+            if not solution.is_dir() and not script.is_file():
+                problems.append(f"{task['name']}: no solution/ or solution.sh to test the check with")
                 continue
-            shutil.copytree(solution, work, dirs_exist_ok=True)
+            if solution.is_dir():
+                shutil.copytree(solution, work, dirs_exist_ok=True)
+            if script.is_file():
+                subprocess.run(["sh", str(script)], cwd=work, check=False, capture_output=True, timeout=120)
             passed, output = run_check(task, work)
             if not passed:
                 problems.append(f"{task['name']}: check fails on the solution:\n{output}")

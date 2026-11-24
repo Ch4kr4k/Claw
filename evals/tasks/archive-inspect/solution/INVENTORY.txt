@@ -1,0 +1,10 @@
+assets.zip
+assets.zip!img/a.png
+assets.zip!img/b.png
+assets.zip!img/icons/c.svg
+docs/changelog.md
+docs/readme.txt
+more/data.zip
+more/data.zip!notes/y.txt
+more/data.zip!x.csv
+more/empty.txt

@@ -1,0 +1,5 @@
+{
+  "prompt": "In downloads/, extract each .zip into a folder named like the zip without `.zip` (for example downloads/docs/), keeping the paths inside the zip. Then move the zip files into downloads/archive/. Leave other files where they are.",
+  "check": "python3 -m unittest discover -s .eval_check -q",
+  "skills": ["files", "multi-step"]
+}
