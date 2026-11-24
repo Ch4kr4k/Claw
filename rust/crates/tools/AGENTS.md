@@ -2,30 +2,36 @@
 
 ## OVERVIEW
 
-Single-crate tool surface: registry, 60 tool specs, permission-gated dispatch, all implementations. One flat `src/lib.rs` (~11,550 lines, ~36% tests). Office/PDF/notebook formats are delegated to the `documents` crate.
+Single-crate tool surface: registry, ~60 tool specs, permission-gated dispatch, all implementations. Office/PDF/notebook formats are delegated to the `documents` crate. Find things by name (`grep -n "fn name" src/*.rs`), not by line number.
 
-## lib.rs MAP
+## MODULE MAP
 
-| Lines | Landmark |
-|-------------|----------|
-| 1–74 | Imports + six `global_*_registry()` OnceLock singletons (Lsp, McpTool, Team, Cron, Task, Worker) |
-| 75–483 | Registry API: `ToolManifestEntry`, `ToolSource`, `ToolRegistry`, `ToolSpec`, `GlobalToolRegistry`, `RuntimeToolDefinition`, `canonical_allowed_tool_name` |
-| 485–1450 | `mvp_tool_specs()` static table of 60 tools with inline JSON schemas (incl. `BashOutput`, `KillShell`, `write_docx`/`write_pptx`/`write_xlsx`, `Git*`) |
-| 1453–1560 | `enforce_permission_check` + `execute_tool()` (L1467) string-match dispatch, permission classification helpers |
-| 1525–2735 | `run_*` wrappers: deserialize input, call into `execute_*` or runtime fns |
-| ~3184 | `workspace_traversal_guard_tests` mod |
-| 2764–3354 | ~45 private serde IO structs |
-| 3355–6824 | Real implementations: web fetch/search, todo store, skill resolution, agent/subagent spawning (manifests and jobs; each turn runs through the installed `SubagentRunner`, the engine's, with `run_subagent_tool` for calls), notebook edit, sleep, config, plan-mode, structured output, REPL, PowerShell |
-| 7350–7351 | `pub mod lane_completion; pub mod pdf_extract;` |
-| 7354–end | `mod tests` (~4200 lines) |
+`lib.rs` keeps the registry and dispatch; each family of tools has a module.
+Modules start with `use super::*;` and their items are `pub(crate)`,
+re-exported from `lib.rs` (`pub use module::*`), so code moves between them
+without changing callers.
+
+| File | What is there |
+|---|---|
+| `lib.rs` | `global_*_registry()` singletons, registry API (`ToolSpec`, `GlobalToolRegistry`, `canonical_allowed_tool_name`, `normalize_allowed_tools`), `execute_tool()` string-match dispatch, the serde input/output structs |
+| `specs.rs` | `mvp_tool_specs()`: the static table of tools with inline JSON schemas |
+| `runners.rs` | `run_*` for AskUserQuestion, tasks, workers, teams, cron, MCP resources/auth, RemoteTrigger, git tools |
+| `builtin_runners.rs` | `run_*` for bash, read/write/edit, documents, apply_patch, glob/grep, Agent; bash/path/PowerShell permission classification, workspace roots (`add_workspace_root`) |
+| `web.rs` | WebFetch / WebSearch: HTTP client, private-host checks, readable text, search providers |
+| `todo_skill.rs` | TodoWrite store, Skill lookup across skill roots |
+| `agent.rs` | Agent jobs and `SubagentRunner` (`set_subagent_runner`, `run_subagent_tool`), lane summaries, ToolSearch |
+| `session_tools.rs` | NotebookEdit, Sleep, Brief, Config, plan mode, StructuredOutput, REPL |
+| `shell.rs` | PowerShell / REPL shell execution with test timeouts |
+| `tests.rs` | `lib.rs`'s unit tests (`mod tests;`) |
+| other modules | one per tool or service: `browser`, `download`, `github`, `huggingface`, `code_search`, `pty_tool`, `x11` (only with the `x11` feature), … |
 
 ## ADDING A TOOL
 
-1. Add a `ToolSpec` entry in `mvp_tool_specs()`. Include `name`, `description`, `input_schema` (inline JSON), and `required_permission: PermissionMode`.
+1. Add a `ToolSpec` entry in `mvp_tool_specs()` (`specs.rs`). Include `name`, `description`, `input_schema` (inline JSON), and `required_permission: PermissionMode`.
 2. Add a dispatch arm in `execute_tool()` matching the tool name string.
 3. Write a `run_<tool>()` wrapper. Deserialize input from a dedicated serde struct.
-4. Implement the actual logic below L3355 (or call into another crate).
-5. Add inline tests in `mod tests`. Follow BDD naming: `given_x_when_y_then_z`.
+4. Implement the logic in the module of its family, or a new module for a new kind of tool (or call into another crate).
+5. Add tests in `tests.rs` (or the tool module's own `mod tests`). Follow BDD naming: `given_x_when_y_then_z`.
 6. Permission gating is automatic: `GlobalToolRegistry` holds an optional `PermissionEnforcer` checked pre-dispatch; `run_subagent_tool` applies the sub-agent policy.
 
 ## CONVENTIONS
@@ -33,7 +39,7 @@ Single-crate tool surface: registry, 60 tool specs, permission-gated dispatch, a
 - **Tool boundary signature**: `Result<String, String>`. Always.
 - **Tool naming**: snake_case for file/shell tools, PascalCase otherwise. `canonical_allowed_tool_name` normalizes aliases.
 - **State**: OnceLock registries for global singletons. JSON state files under config dirs for persistence.
-- **Input validation**: reject empty strings for todos, descriptions, prompts, messages, code. ~12 validation sites between L3806–6167. Keep that contract.
+- **Input validation**: reject empty strings for todos, descriptions, prompts, messages, code. ~12 validation sites across the runner modules. Keep that contract.
 - **Test naming**: BDD style (`given_x_when_y_then_z`).
 - **Env-mutating tests**: acquire `env_lock()` mutex first.
 - **Dependencies**: runtime, api, plugins, commands, documents, reqwest(blocking), aspect-*, tokio.
@@ -44,7 +50,7 @@ Single-crate tool surface: registry, 60 tool specs, permission-gated dispatch, a
 
 - **Don't add more `#[allow(clippy::...)]` suppressions.** ~50 `needless_pass_by_value` and several `too_many_lines` allows exist as legacy debt. Don't extend.
 - **Don't skip input validation.** Empty-string rejection is a contract across all user-facing text fields.
-- **Don't scatter implementation across new submodules.** The crate is intentionally flat (one lib.rs + two leaf mods). Only `lane_completion` and `pdf_extract` break out.
+- **Don't grow `lib.rs` again.** It holds the registry and dispatch; tool code goes in the module of its family.
 - **Don't duplicate tool names.** The canonical name mapping already handles aliases.
 - **Don't bypass `enforce_permission_check`.** Every tool dispatch goes through permission gating. No exceptions.
 

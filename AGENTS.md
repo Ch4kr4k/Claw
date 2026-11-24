@@ -23,8 +23,8 @@ claw-code/
 ## WHERE TO LOOK
 | Task | Location | Notes |
 |------|----------|-------|
-| CLI subcommands | rust/crates/rusty-claude-cli/src/main.rs | hand-rolled parser; CliAction enum ~L1168; dispatch in run() L1000-1165 |
-| REPL loop / interrupts | rust/crates/rusty-claude-cli/src/main.rs | run_repl, LiveCli, ignore_ctrl_c_in_repl; turn-time keys in runtime/src/turn_keys.rs |
+| CLI subcommands | rust/crates/rusty-claude-cli/src/cli_args.rs, main.rs | hand-rolled parser (`CliAction`, `parse_args`); dispatch in `run()` |
+| REPL loop / interrupts | rust/crates/rusty-claude-cli/src/repl.rs, live_cli.rs | run_repl, LiveCli, ignore_ctrl_c_in_repl (mcp_state.rs); turn-time keys in runtime/src/turn_keys.rs |
 | Line editor (prompt input) | rust/crates/rusty-claude-cli/src/input.rs | crossterm raw mode; menu, paste, history, Ctrl+C double-press exit |
 | Streaming renderer | rust/crates/rusty-claude-cli/src/render.rs | markdown streaming, tool lines, diffs, themes |
 | REPL-only slash commands | rust/crates/rusty-claude-cli/src/repl_commands.rs | undo/rewind, plan, effort, tasks, theme, image, copy… |
@@ -34,7 +34,7 @@ claw-code/
 | Provider clients | rust/crates/api/src/providers/ | anthropic.rs + openai_compat.rs; timeouts in http_client.rs |
 | Tool definitions | rust/crates/tools/src/lib.rs | 60-tool spec table L485-1460 |
 | Office/PDF/notebook I/O | rust/crates/documents/src/ | read as text; write docx/pptx, edit xlsx |
-| Slash commands | rust/crates/commands/src/lib.rs | 57-command spec table; REPL handlers in main.rs handle_repl_command + repl_commands.rs |
+| Slash commands | rust/crates/commands/src/specs.rs, parse.rs | spec table and parsing; REPL handlers in live_cli.rs handle_repl_command + repl_commands.rs |
 | Plugins/hooks | rust/crates/plugins/src/ | manifest = .claude-plugin/plugin.json |
 | Lean agent harness | rust/crates/claw-analog/src/lib.rs | lib+bin; tool loop over api+runtime |
 | RAG HTTP service | rust/crates/claw-rag-service/src/ | axum; SQLite + optional Qdrant |
@@ -53,7 +53,7 @@ claw-code/
 | Engine | struct | claw-engine/src/engine.rs | — | the turn loop (Infinity runtime), guards in guards.rs/reply.rs |
 | McpServerManager | struct | runtime/src/mcp_stdio.rs:488 | 30 | MCP JSON-RPC processes |
 | HookRunner | struct | runtime/src/hooks.rs:155 | 25 | shell hook execution |
-| CliAction | enum | rusty-claude-cli/src/main.rs:1168 | — | 25 subcommand variants |
+| CliAction | enum | rusty-claude-cli/src/cli_args.rs | — | 25 subcommand variants |
 | mvp_tool_specs | fn | tools/src/lib.rs:485 | — | static 60-tool table |
 | SLASH_COMMAND_SPECS | const | commands/src/lib.rs | — | 57 slash commands |
 | LiveCli | struct | rusty-claude-cli/src/main.rs | — | REPL session state; turns via live_engine.rs |
@@ -65,7 +65,7 @@ claw-code/
 ## CONVENTIONS
 - `unsafe_code = "forbid"` workspace-wide; every crate opts in via `[lints] workspace = true`; clippy all=warn, pedantic=allow
 - Edition 2021, resolver 2, publish=false; no rust-toolchain pin (CI floats stable); no rustfmt.toml/clippy.toml — stock defaults
-- Giant flat files by design (main.rs 20.2k, tools/lib.rs 11.6k, commands/lib.rs 6.5k): organization is positional — types → spec table → dispatch → handlers → tests at EOF
+- The big crates are split into modules by area (see each crate's AGENTS.md); split-out modules `use super::*`/`use crate::*` and are re-exported with `pub use module::*`, so find things by name, not by file or line
 - Dual output paths everywhere: `render_x` + `render_x_json`; JSON errors to **stdout**, text errors to **stderr**
 - Tests: inline `#[cfg(test)] mod tests` primary; integration tests spawn `CARGO_BIN_EXE_claw` subprocess against mock-anthropic-service; tempfile everywhere; env-mutating tests serialize via env_lock/test_env_lock
 - Comments carry issue numbers (#824, #146); gate tests named by roadmap gate (g004_conformance.rs)

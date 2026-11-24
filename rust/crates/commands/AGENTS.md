@@ -2,35 +2,35 @@
 
 ## OVERVIEW
 
-REPL slash-command surface: parsing, spec registry, help rendering, and a handful of in-crate handlers. Single flat `src/lib.rs` (~6.5k lines). Deps: `plugins`, `runtime`, `serde_json` only. Note: `tools` depends on `commands`, not the reverse.
+REPL slash-command surface: parsing, spec registry, help rendering, and a handful of in-crate handlers. Deps: `plugins`, `runtime`, `serde_json` only. Note: `tools` depends on `commands`, not the reverse. Find things by name, not line number.
 
-## lib.rs MAP
+## MODULE MAP
 
-| Lines | Landmark |
-|-------------|----------|
-| 16–58 | Registry types: `CommandManifestEntry`, `CommandSource` (Builtin / InternalOnly / FeatureGated), `CommandRegistry`, `SlashCommandSpec`, `SkillSlashDispatch` |
-| 60–464 | `SLASH_COMMAND_SPECS` static table: 57 entries, declared most-useful-first (that order drives the REPL `/` menu). Unimplemented stubs were removed; some specs are aliases handled by another command (`providers` → doctor, `tokens`/`cache` → stats). |
-| 1048–1303 | `SlashCommand` enum (~65 variants + `Unknown(String)`), `SlashCommandParseError`, `SlashCommand::parse` (L1218) |
-| 1515–1899 | Per-command arg parsers: `parse_mcp_command`, `parse_plugin_command`, `parse_session_command`, etc. |
-| 1900–2108 | Help/suggestion rendering: `render_slash_command_help*`, `suggest_slash_commands` (Levenshtein), category grouping |
-| 2109–2682 | Result types + handlers: `handle_plugins_slash_command`, `handle_agents/mcp/skills_slash_command(_json)`, skill dispatch/resolve |
-| 3160–5293 | Reporting layer: paired text and `_json` renderers for plugins/agents/skills/mcp reports, skill install/uninstall/create-agent logic, frontmatter parsing, root discovery |
-| 5294 | `handle_slash_command(input, session, compaction)` top dispatch. Only Compact and Help execute here; all other variants return to the REPL caller |
-| ~4710–end | `mod tests` |
+Modules start with `use super::*;`; their items are `pub(crate)` and
+re-exported from `lib.rs` (`pub use module::*`).
 
-Line ranges after the spec table shifted when the stubs were removed; re-grep before relying on them.
+| File | What is there |
+|---|---|
+| `lib.rs` | Registry types (`CommandManifestEntry`, `CommandSource`, `CommandRegistry`, `SlashCommandSpec`, `SkillSlashDispatch`), the `SlashCommand` enum and `SlashCommandParseError`, result and definition types, `handle_slash_command` (only Compact and Help execute here) |
+| `specs.rs` | `SLASH_COMMAND_SPECS`, declared most-useful-first (that order drives the REPL `/` menu) |
+| `parse.rs` | `SlashCommand::parse`, `validate_slash_command_input`, per-command arg parsers, help rendering and suggestions (Levenshtein) |
+| `handlers.rs` | `handle_plugins/agents/mcp/skills_slash_command(_json)`, skill dispatch/resolve, custom agents |
+| `mcp_plugin_reports.rs` | MCP and plugin reports |
+| `discovery.rs` | Skill/agent roots, install/uninstall, frontmatter parsing |
+| `reports.rs` | Agent/skill/MCP text and JSON renderers, usage texts |
+| `tests.rs` | unit tests (`mod tests;`) |
 
 ## ADDING A SLASH COMMAND
 
-1. **Spec.** Add a `SlashCommandSpec` entry to `SLASH_COMMAND_SPECS`. Set `resume_supported` honestly.
-2. **Enum + parse.** Add a variant to `SlashCommand`. Wire a match arm in `SlashCommand::parse`. If the command takes arguments, add a dedicated `parse_*_command` function in the arg-parser block.
+1. **Spec.** Add a `SlashCommandSpec` entry to `SLASH_COMMAND_SPECS` (`specs.rs`). Set `resume_supported` honestly.
+2. **Enum + parse.** Add a variant to `SlashCommand`. Wire a match arm in `SlashCommand::parse`. If the command takes arguments, add a dedicated `parse_*_command` function in `parse.rs`.
 3. **Handler.** Decide where execution lives:
    - In-crate (like Compact/Help): handle it inside `handle_slash_command`.
    - Returned to caller: just return the parsed variant. The REPL layer executes it in `rusty-claude-cli` (`handle_repl_command` in main.rs; REPL-only handlers in `repl_commands.rs`).
    - Don't add a spec without a working handler; the menu shows every spec.
 6. **Docs.** Add the command to `MANUAL.md` §7.
 4. **Help.** Make sure the spec's `summary` and `argument_hint` are set so help rendering and suggestion matching pick it up automatically.
-5. **Tests.** Cover parsing (valid input, bad input, edge cases) in the inline `mod tests`.
+5. **Tests.** Cover parsing (valid input, bad input, edge cases) in `tests.rs`.
 
 ## CONVENTIONS
 
