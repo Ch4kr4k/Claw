@@ -343,22 +343,32 @@ each. A single call goes through untouched.
 
 ## Current limitations
 
-- Slow tools run on tokio's blocking pool and can't be cancelled once
-  started. A stopped turn returns at once and leaves them to finish.
+- Slow tools run on tokio's blocking pool. A stopped turn returns at once;
+  shell commands, `Agent` sub-agents (`runtime::current_turn_abort`) and
+  downloads stop with it, other tools run to the end and their results are
+  dropped.
 - Each turn builds a fresh engine, so child threads don't outlive the turn
   that spawned them.
-- A model that goes silent is not given up on early (the classic client
-  had a post-tool stall timeout): the HTTP idle timeout or Esc ends it.
-- A text-only model gets a placeholder per image, not a `visionModel`
-  description; a 402 naming an affordable reply size is not retried with
-  it; hooks print no progress lines.
 - Infinity compacts its in-memory copy of a long turn at 3/4 of the
   window; that summary is not kept, so the next turn starts from claw's
   session (compacted after the turn when it is full).
-- A context overflow is recovered only when one tool result caused it (it
-  is replaced with a placeholder and the request retried). When the
-  conversation itself no longer fits, Infinity drops the new prompt and the
-  turn fails; the previous loop compacted harder and retried. `/compact`
-  is the way out until claw retries such a turn itself.
 - `CLAW_OVERFLOW_TOOL_RESULT_CHARS` / `overflowToolResultChars` are unused
   (they sized the previous loop's overflow retries).
+
+Closed since the merge:
+
+- Stalls: `claw_engine::watch` gives each request until its first chunk
+  60 s (900 s for `local/`, `CLAW_STALL_TIMEOUT_SECS` overrides); the
+  first stall is a transient error Infinity retries, a second in a row is
+  fatal.
+- Overflow: `watch` notes threads whose request was refused as too large;
+  when the root's completion then fails, `TurnOutcome::context_overflow`
+  is set and the CLI runs `ConversationRuntime::compact_after_overflow`
+  and the turn once more (the prompt again if Infinity dropped it, else a
+  note to continue).
+- `ClawModelProvider::with_affordable_budget` resends a 402 with the
+  affordable reply size; `with_image_text` takes every image from Infinity
+  and turns them into `visionModel` descriptions for text-only models (and
+  after an image refusal). Both are wired by the CLI
+  (`provider_recovery.rs`).
+- `EngineConfig::hook_progress` shows `[hook …]` lines in REPL turns.

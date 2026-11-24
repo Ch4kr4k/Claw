@@ -20,5 +20,11 @@ serde_json.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "net", "process", "time", "macros", "fs", "io-util"] }
 log = "0.4"
 
+[features]
+# The `X11` desktop-control tool (xdotool, wmctrl, AT-SPI). Off by default:
+# it does nothing useful on Wayland. Build with `--features x11` (or
+# `--features tools/x11` from the claw crate).
+x11 = []
+
 [lints]
 workspace = true

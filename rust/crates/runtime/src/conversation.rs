@@ -342,6 +342,21 @@ where
     }
 }
 
+impl<C: ApiClient, T: ToolExecutor> ConversationRuntime<C, T> {
+    /// Compacts harder than [`Self::auto_compact`] after a request no longer
+    /// fit the model's window: the session is cut as if it filled the
+    /// threshold, with a quarter of the threshold assumed for the system
+    /// prompt and tools, so it lands well under it. `None` when nothing
+    /// could be removed (the prompt alone is too large).
+    pub fn compact_after_overflow(&mut self, turn_request: &str) -> Option<AutoCompactionEvent> {
+        let threshold = self.auto_compaction_input_tokens_threshold;
+        let session_tokens =
+            u32::try_from(estimate_session_tokens(&self.session)).unwrap_or(u32::MAX);
+        let context = session_tokens.saturating_add(threshold / 4).max(threshold);
+        self.auto_compact(turn_request, context)
+    }
+}
+
 /// Adds the running turn's prompt to the summary message when compaction
 /// removed it.
 fn keep_turn_request(session: &mut Session, turn_request: &str) {
@@ -563,6 +578,30 @@ mod tests {
         assert!(
             matches!(&summary.blocks[0], ContentBlock::Text { text } if text.contains("question 0"))
         );
+    }
+
+    #[test]
+    fn compact_after_overflow_compacts_a_session_under_the_threshold() {
+        let mut session = Session::new();
+        for round in 0..12 {
+            session
+                .push_user_text(format!("question {round}"))
+                .expect("append");
+            session
+                .push_message(ConversationMessage::assistant(vec![ContentBlock::Text {
+                    text: format!("answer {round} {}", "x".repeat(1_000)),
+                }]))
+                .expect("append");
+        }
+        // About 3k tokens: auto_compact alone would leave it.
+        let mut runtime = runtime(session).with_auto_compaction_input_tokens_threshold(20_000);
+        let before = runtime.estimated_tokens();
+        assert!(before < 20_000);
+        let event = runtime
+            .compact_after_overflow("question 11")
+            .expect("compacted");
+        assert!(event.removed_message_count > 0 || event.pruned_tool_results > 0);
+        assert!(runtime.estimated_tokens() < before);
     }
 
     #[test]

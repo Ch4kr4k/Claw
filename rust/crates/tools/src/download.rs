@@ -182,7 +182,8 @@ fn download(url: &str, dir: &Path, chosen: Option<String>) -> Result<Value, Stri
     ));
     let written = (|| -> io::Result<u64> {
         let mut file = File::create(&partial)?;
-        let written = io::copy(&mut (&mut response).take(MAX_BYTES + 1), &mut file)?;
+        let mut body = StopOnAbort((&mut response).take(MAX_BYTES + 1));
+        let written = io::copy(&mut body, &mut file)?;
         file.flush()?;
         Ok(written)
     })();
@@ -292,6 +293,20 @@ fn with_extension(name: &str, content_type: &str) -> String {
         _ => return name.to_string(),
     };
     format!("{name}.{ext}")
+}
+
+/// A reader that fails once the turn running it is stopped (Esc, Ctrl+C,
+/// Stop), so a large download ends with the turn.
+struct StopOnAbort<R>(R);
+
+impl<R: io::Read> io::Read for StopOnAbort<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if runtime::turn_aborted() {
+            // Not `Interrupted`: `io::copy` retries that.
+            return Err(io::Error::other("stopped by the user"));
+        }
+        self.0.read(buf)
+    }
 }
 
 #[cfg(test)]

@@ -874,14 +874,26 @@ Limitations for now:
 
 - Child threads last for one turn: they finish (or are stopped) before the
   turn ends. While they run, the status line shows `N threads`.
-- A model that goes silent mid-turn is not given up on early: the request
-  waits for the HTTP idle timeout (`CLAW_API_REQUEST_TIMEOUT`), or Esc.
-- A text-only model gets a note in place of each image (`visionModel`
-  descriptions are not sent).
-- Hooks run as before but print no `[hook …]` progress lines.
-- A conversation that no longer fits the context window is not compacted
-  and retried automatically; the turn fails and `/compact` is needed (see
-  *A request doesn't fit the model's context window* in Troubleshooting).
+- Infinity's own summary of a long turn (made at 3/4 of the window) is not
+  kept; the session is compacted after the turn instead.
+
+Recovered as the classic loop did:
+
+- A model that sends nothing for 60 s (900 s for `local/` models, which
+  read the whole prompt first) is asked again once; a second silence in a
+  row ends the reply. `CLAW_STALL_TIMEOUT_SECS` sets the wait (`0` turns it
+  off, leaving only `CLAW_API_REQUEST_TIMEOUT`).
+- A conversation that no longer fits the context window is compacted
+  harder than usual and the turn is run again, once (see *A request doesn't
+  fit the model's context window* in Troubleshooting).
+- A 402 that names the reply size the account can afford is sent again
+  with that size (90% of it), which later turns keep.
+- A text-only model gets each image as `visionModel`'s description of it,
+  or a note when none is set; a model that refuses an image gets them as
+  text from then on.
+- Hooks print `[hook …]` lines as they start and end.
+- Esc stops `Agent` sub-agents and downloads with the turn, as it does
+  shell commands.
 
 The design and the plan for the remaining work are in
 [`docs/infinity-engine.md`](docs/infinity-engine.md).
@@ -925,6 +937,11 @@ It never overwrites: a second `logo.png` becomes `logo (1).png`. Like
 WebFetch, it asks for approval unless the permission mode allows it.
 
 ### Controlling the desktop (X11)
+
+The X11 tool is **not built by default** (it does nothing on Wayland). Build
+claw with it: `cargo build --release -p rusty-claude-cli --features x11` (from
+`rust/`), and add `x11` back to `CORE_TOOLS` in `scripts/wrappers/claw` if you
+use the launcher's short tool list.
 
 The **X11** tool lets the agent use your X11 desktop like a person at the
 keyboard: list windows, launch programs and wait for their window, focus,
@@ -1490,6 +1507,7 @@ Hooks, MCP servers and plugins are described in [`USAGE.md`](./USAGE.md).
 | `CLAW_CONFIG_HOME` | Use another directory instead of `~/.claw` |
 | `CLAW_API_CONNECT_TIMEOUT` | Seconds to wait for a connection (default 30) |
 | `CLAW_API_REQUEST_TIMEOUT` | Seconds to wait for the next piece of a reply before giving up (default 300; 1800 for local servers such as Ollama). Long replies that keep streaming are never cut off |
+| `CLAW_STALL_TIMEOUT_SECS` | Seconds a model may take to send the first piece of a reply before it is asked again (default 60; 900 for `local/` models); a second silence in a row ends the reply. `0` turns it off |
 | `CLAW_REASONING_REPLAY_MAX_CHARS` | How much of each earlier step's thinking (its end) goes back to a `local/` model within a turn; default 4000, `0` for all of it. Hosted models always get all of it |
 | `CLAW_THINKING_BUDGET` | Most tokens a `local/` model may think per reply (llama-server's `thinking_budget_tokens`); default half the reply budget, never more than the reply budget minus 1024; `-1` sends none |
 | `WGPU_POWER_PREF` | Which GPU the desktop app draws on: `low` (its default, a laptop's integrated GPU, leaving the discrete GPU's memory to a local model) or `high`. `ICED_BACKEND=tiny-skia` draws on the CPU instead |
@@ -1538,9 +1556,8 @@ learn across sessions:
   `"local/cybertiel-35b-a3b"` (llama-gpu loads its `mmproj`, as for the desktop's
   Attach) or `"openrouter/nvidia/nemotron-3.5-super-vl:free"`. When the model in use
   takes no images (screenshots from `Browser` or `X11`, `vision_analyze`),
-  claw used to send it this model's description of each image; turns on the
-  engine send a note that the image was left out instead (the setting is
-  kept for when descriptions return). Images go to this model's
+  claw sends it this model's description of each image (once per image),
+  or a note that the image was left out when this is unset. Images go to this model's
   provider, so pick one you are happy to send screenshots to.
 - **`auxiliaryModel`**: the model for side tasks (compaction summaries,
   `/btw`, `/recap`, learning), so they do not spend the main model's quota and
@@ -1576,8 +1593,11 @@ filled the context past the auto-compaction threshold the session is
 compacted (`/autocompact` sets the threshold). If one tool result is what
 overflowed, it is replaced with a note that it was too large and the request
 is sent again. If the conversation itself no longer fits (for example a
-large session resumed on a model with a smaller window), the turn fails and
-your prompt is not sent: run `/compact`, then send it again. With small
+large session resumed on a model with a smaller window), claw compacts the
+session harder than auto-compaction does ("context full: compacted the
+conversation, trying again") and runs the turn once more: your prompt again
+when it never reached the model, else a note to carry on. If that fails
+too, run `/compact` (or `/clear`), then send it again. With small
 windows (e.g. llama.cpp's default `--ctx-size`), reading a whole large file
 is the usual cause: ask for line ranges instead.
 

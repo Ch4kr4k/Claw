@@ -22,6 +22,7 @@ pub mod provider;
 pub mod reply;
 pub mod subagent;
 pub mod tools;
+pub mod watch;
 
 pub use engine::{
     Engine, EngineConfig, EngineError, EngineEvent, RunSummary, TurnControl, TurnOutcome,
@@ -31,7 +32,7 @@ pub use guards::{GuardConfig, ReplyReport, TurnGuards};
 pub use infinity_agent_core::system::AgentEvent;
 pub use infinity_provider_protocol::ToolDefinition;
 pub use provider::{
-    ClawModelProvider, ErrorText, ExtraBody, FallbackModel, Fallbacks, NameResolver, NextFallback,
-    RequestObserver, ToolList, THREAD_TOOLS,
+    AffordableBudget, ClawModelProvider, ErrorText, ExtraBody, FallbackModel, Fallbacks, ImageText,
+    NameResolver, NextFallback, RequestObserver, ToolList, THREAD_TOOLS,
 };
-pub use tools::{ClawTool, Executor, SharedPrompter, ToolActivity, ToolHost};
+pub use tools::{ClawTool, Executor, HookProgress, SharedPrompter, ToolActivity, ToolHost};

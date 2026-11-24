@@ -61,7 +61,10 @@ pub fn run_turn(mut config: EngineConfig, turn: SubagentTurn) -> (Result<String,
         }));
     }
     config.max_completions = Some(max_iterations);
+    let abort = runtime::current_turn_abort();
     let control = TurnControl {
+        // Esc on the parent's turn stops the sub-agent too.
+        abort: abort.clone(),
         // A resumed agent keeps its system prompt, and a prompt cache.
         thread_id: Some(agent_id),
         ..TurnControl::default()
@@ -75,6 +78,9 @@ pub fn run_turn(mut config: EngineConfig, turn: SubagentTurn) -> (Result<String,
         if let Err(error) = session.push_message(message) {
             return (Err(error.to_string()), session);
         }
+    }
+    if outcome.interrupted && abort.is_some_and(|abort| abort.is_aborted()) {
+        return (Err("sub-agent stopped by the user".to_string()), session);
     }
     if outcome.interrupted {
         return (

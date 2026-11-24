@@ -703,6 +703,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
             }),
             required_permission: PermissionMode::ReadOnly,
         },
+        #[cfg(feature = "x11")]
         ToolSpec {
             name: "X11",
             description: "Control the user's Linux desktop (X11) like a person: `windows` lists windows (id, title, class, geometry); `screen` gives screen size, mouse position and the active window; `screenshot` captures the screen, a `window` or a region (x, y, width, height) and shows it to you; `focus`, `close`, `move_resize` a window; `launch` a program (`command`, optionally `wait_for` its window title); `wait_window`; `type` text and `key` presses (xdotool names: \"ctrl+s\", \"Return\", \"alt+Tab\", several separated by spaces) into the focused window, or into `window` (refused when that window is hidden or can't get focus, so input never lands elsewhere); `click` (button 1 left, 3 right; count 2 = double), `move_mouse`, `drag` (x, y to to_x, to_y), `scroll` (direction, count) at screen coordinates, or relative to `window`'s top-left corner when `window` is given; `clipboard_get`, `clipboard_set`. `window` is an id or part of a title. Take a screenshot to check what happened before acting further. Cheaper than screenshots: `ocr` returns the text of a `window`/region (or `image` file) with screen boxes; the accessibility actions work on named controls of GTK/Qt/Electron apps: `ui_apps`, `ui_find` (app, name, role e.g. \"push button\"), `ui_tree` (app or element, depth), `ui_click`, `ui_read`, `ui_set_text` (element id from ui_find, text). Prefer the `Browser` tool for web pages.",
@@ -1770,6 +1771,7 @@ fn execute_tool_with_enforcer(
             )?;
             run_web_fetch(web_input)
         }
+        #[cfg(feature = "x11")]
         "X11" => {
             let x11_input = from_value::<x11::X11Input>(input)?;
             maybe_enforce_permission_check_with_mode(
@@ -8220,6 +8222,8 @@ pub(crate) fn test_env_guard() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 mod source_adapters;
+/// The `X11` tool: only with the `x11` feature (`cargo build --features x11`).
+#[cfg(feature = "x11")]
 mod x11;
 
 #[cfg(test)]

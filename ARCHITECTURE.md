@@ -161,11 +161,13 @@ Key points:
   newest two (`reply::prepare_history`). The OpenAI-compatible request moves
   such image messages after the whole run of tool results, so parallel tool
   calls stay paired. The `X11` tool (`tools/src/x11.rs`, over xdotool,
-  wmctrl, ffmpeg and xclip) uses this for screenshots. A model that takes no
+  wmctrl, ffmpeg and xclip; only built with the `x11` cargo feature of
+  `tools` / `rusty-claude-cli`) uses this for screenshots. A model that takes no
   images (the models.dev catalog's `modalities.input`, or a provider that
   refused one: OpenRouter's "No endpoints found that support image input",
-  llama-server without `mmproj`) gets a placeholder for each image
-  (`sends_images`; Infinity substitutes it).
+  llama-server without `mmproj`) gets each image as text: `visionModel`'s
+  description or a note (`provider_recovery::images_as_text`, called by
+  the engine provider's `with_image_text`).
 - **COM automation.** `tools/src/com.rs` keeps one PowerShell process per
   claw session (started with `-EncodedCommand`, `-STA`), so COM objects
   survive between calls. Each call sends a JSON line with base64 PowerShell
@@ -386,6 +388,9 @@ Both backends stream SSE into a common `StreamEvent` type.
   producing chunks is never cut off, however long it runs. Local servers get
   the longer default because Ollama sends a tool call in one piece once it is
   complete, so a slow GPU writing a large file is silent for minutes.
+- On the engine, `claw_engine::watch` adds a **stall timeout** before a
+  reply's first chunk (60 s; 900 s for `local/`; `CLAW_STALL_TIMEOUT_SECS`):
+  the first stall is retried by Infinity, a second in a row ends the reply.
 - Proxies come from `HTTP(S)_PROXY`/`NO_PROXY` or the `proxy_url` setting.
 
 `ApiError::Http` prints reqwest's whole source chain, because reqwest reports
@@ -425,11 +430,13 @@ Infinity's `ErrorClass::ContextOverflow`. Infinity then recovers in one of
 two ways (`recover_from_overflow` in `infinity-agent-core`): when the only
 new input is one tool result, it is replaced with a "too large" placeholder
 and the completion retried; otherwise pending tool results are settled as
-interrupted, new user input is dropped and the completion fails, so a
-conversation that no longer fits needs `/compact`. The previous loop's
-progressive compact-and-retry rounds (keeping 4, 2, 1, 0 messages, cutting
-large tool results) went with it. Overflow is prevented rather than
-repaired: Infinity compacts its copy of a turn at 3/4 of the window, and
+interrupted, new user input is dropped and the completion fails. The
+engine notices that failure (`claw_engine::watch` records the overflow, and
+`TurnOutcome::context_overflow` is set when the root's completion then
+fails); the CLI compacts with `ConversationRuntime::compact_after_overflow`
+(as if the session filled the threshold, with a quarter of it assumed for
+the prompt and tools) and runs the turn once more. Overflow is mostly
+prevented rather than repaired: Infinity compacts its copy of a turn at 3/4 of the window, and
 `ConversationRuntime::auto_compact` compacts the session after a turn.
 Auto-compaction sizes what it keeps: it estimates the prompt overhead
 (system prompt, tools) from the last request and keeps 4, 2 or 1 recent

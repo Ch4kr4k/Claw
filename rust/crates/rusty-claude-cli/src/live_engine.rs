@@ -49,6 +49,10 @@ fn normalized_input(input: &str) -> String {
         .map_or_else(|_| input.to_string(), |value| value.to_string())
 }
 
+/// Sent after a turn that overflowed mid-way was compacted: its prompt and
+/// work so far are in the session (or its summary).
+const OVERFLOW_CONTINUE: &str = "The conversation no longer fit the context window, so it was compacted. Continue with my request from where you were.";
+
 /// The engine's thread tools: they have no claw tool activity, so their
 /// calls are shown when the model makes them.
 pub(crate) const ENGINE_TOOLS: &[&str] = &[
@@ -66,7 +70,20 @@ impl LiveCli {
         &mut self,
         input: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let config = self.engine_config()?;
+        self.run_engine_turn_attempt(input, input, false)
+    }
+
+    /// One try of [`Self::run_engine_turn`]: `input` is sent, `request` is
+    /// the user's prompt (kept through compaction); `retried` is set on the
+    /// try after a context overflow.
+    fn run_engine_turn_attempt(
+        &mut self,
+        input: &str,
+        request: &str,
+        retried: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut config = self.engine_config()?;
+        config.hook_progress = Some(Arc::new(show_hook_progress));
         let history = self.runtime.session().messages.clone();
         runtime::turn_keys::set_activity_color(&render::activity_color(render::current_theme()));
         let abort = runtime::HookAbortSignal::new();
@@ -110,13 +127,24 @@ impl LiveCli {
         for message in outcome.messages.iter().cloned() {
             self.runtime.session_mut().push_message(message)?;
         }
+        if outcome.context_overflow && !retried {
+            if let Some(next) = self.recover_from_overflow(input, request, &outcome) {
+                spinner.fail(
+                    "context full: compacted the conversation, trying again",
+                    TerminalRenderer::new().color_theme(),
+                    &mut stdout,
+                )?;
+                self.persist_session()?;
+                return self.run_engine_turn_attempt(&next, request, true);
+            }
+        }
         self.pending_attachments.clear();
         let messages = &self.runtime.session().messages;
         learning::after_turn(
             messages,
             &messages[messages.len().saturating_sub(outcome.messages.len())..],
         );
-        let compaction = self.after_engine_turn(input, &outcome);
+        let compaction = self.after_engine_turn(request, &outcome);
         let threads = if outcome.summary.threads > 1 {
             format!(", {} threads", outcome.summary.threads)
         } else {
@@ -137,6 +165,37 @@ impl LiveCli {
         }
         self.persist_session()?;
         Ok(())
+    }
+
+    /// After a turn that failed because the conversation no longer fit the
+    /// model's window: the session is compacted harder than after a full
+    /// turn, and the text to send next comes back: the prompt again when
+    /// the engine dropped it, else a note to carry on. `None` when nothing
+    /// could be compacted (trying again would fail the same way).
+    pub(crate) fn recover_from_overflow(
+        &mut self,
+        input: &str,
+        request: &str,
+        outcome: &claw_engine::TurnOutcome,
+    ) -> Option<String> {
+        let event = self
+            .runtime
+            .runtime
+            .as_mut()?
+            .compact_after_overflow(request)?;
+        println!("{}", auto_compaction_notice(&event));
+        let sent = outcome.messages.iter().any(|message| {
+            message.role == MessageRole::User
+                && message
+                    .blocks
+                    .iter()
+                    .any(|block| matches!(block, ContentBlock::Text { text } if text == input))
+        });
+        Some(if sent {
+            OVERFLOW_CONTINUE.to_string()
+        } else {
+            input.to_string()
+        })
     }
 
     /// After an engine turn: its usage is recorded (`/cost`), and when its
@@ -168,17 +227,30 @@ impl LiveCli {
         &mut self,
         input: &str,
     ) -> Result<runtime::TurnSummary, Box<dyn std::error::Error>> {
-        let config = self.engine_config()?;
-        let history = self.runtime.session().messages.clone();
-        let control = TurnControl {
-            attachments: self.pending_attachments.clone(),
-            thread_id: Some(self.session.id.clone()),
-            ..TurnControl::default()
+        let mut sent = input.to_string();
+        let mut retried = false;
+        let outcome = loop {
+            let config = self.engine_config()?;
+            let history = self.runtime.session().messages.clone();
+            let control = TurnControl {
+                attachments: self.pending_attachments.clone(),
+                thread_id: Some(self.session.id.clone()),
+                ..TurnControl::default()
+            };
+            let outcome =
+                Engine::new(config).run_turn_blocking(&history, &sent, control, |_| {})?;
+            for message in outcome.messages.iter().cloned() {
+                self.runtime.session_mut().push_message(message)?;
+            }
+            if outcome.context_overflow && !retried {
+                if let Some(next) = self.recover_from_overflow(&sent, input, &outcome) {
+                    retried = true;
+                    sent = next;
+                    continue;
+                }
+            }
+            break outcome;
         };
-        let outcome = Engine::new(config).run_turn_blocking(&history, input, control, |_| {})?;
-        for message in outcome.messages.iter().cloned() {
-            self.runtime.session_mut().push_message(message)?;
-        }
         self.pending_attachments.clear();
         let compaction = self.after_engine_turn(input, &outcome);
         self.persist_session()?;
@@ -335,6 +407,11 @@ pub(crate) fn engine_provider(
         }))
         .with_max_output_tokens(reply_budget(model))
         .with_image_input(sends_images(model))
+        // A text-only model gets each image described by `visionModel`
+        // (or a note), and a 402 naming an affordable reply size is sent
+        // again with it.
+        .with_image_text(provider_recovery::image_text())
+        .with_affordable_budget(provider_recovery::affordable_budget())
         .with_extra_body(Arc::new(|model: &str, follows_cut_off: bool| {
             local_thinking_extra_body(model, follows_cut_off)
         }));
@@ -597,6 +674,32 @@ impl TurnView {
             _ => {}
         }
     }
+}
+
+/// A hook command starting or ending, as a dim line under the turn.
+fn show_hook_progress(event: &runtime::HookProgressEvent) {
+    let (state, event, tool, command) = match event {
+        runtime::HookProgressEvent::Started {
+            event,
+            tool_name,
+            command,
+        } => ("", event, tool_name, command),
+        runtime::HookProgressEvent::Completed {
+            event,
+            tool_name,
+            command,
+        } => ("done ", event, tool_name, command),
+        runtime::HookProgressEvent::Cancelled {
+            event,
+            tool_name,
+            command,
+        } => ("cancelled ", event, tool_name, command),
+    };
+    eprintln!(
+        "{TOOL_DIM_STYLE}[hook {state}{}] {tool}: {}{STYLE_RESET}",
+        event.as_str(),
+        first_line(command)
+    );
 }
 
 fn first_line(text: &str) -> &str {

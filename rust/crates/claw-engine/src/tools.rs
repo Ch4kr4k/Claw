@@ -93,6 +93,20 @@ pub struct ToolHost {
     guards: Option<Arc<crate::guards::TurnGuards>>,
     /// The turn's stop signal: shell commands end when it is set.
     abort: Option<runtime::HookAbortSignal>,
+    /// Sees each hook command start and end (`[hook …]` lines).
+    hook_progress: Option<HookProgress>,
+}
+
+/// See [`ToolHost::with_hook_progress`].
+pub type HookProgress = Arc<dyn Fn(&runtime::HookProgressEvent) + Send + Sync>;
+
+/// A [`HookProgress`] as the hook runner takes it.
+struct ProgressReporter<'a>(&'a HookProgress);
+
+impl runtime::HookProgressReporter for ProgressReporter<'_> {
+    fn on_event(&mut self, event: &runtime::HookProgressEvent) {
+        (self.0)(event);
+    }
 }
 
 impl ToolHost {
@@ -108,7 +122,15 @@ impl ToolHost {
             activity: None,
             guards: None,
             abort: None,
+            hook_progress: None,
         }
+    }
+
+    /// Shows each hook command as it starts and ends to `progress`.
+    #[must_use]
+    pub fn with_hook_progress(mut self, progress: HookProgress) -> Self {
+        self.hook_progress = Some(progress);
+        self
     }
 
     /// Checks calls and annotates results with the turn's `guards`.
@@ -176,10 +198,17 @@ impl ToolHost {
         input: &serde_json::Value,
     ) -> (String, bool) {
         let input_text = serde_json::to_string(input).unwrap_or_default();
-        let pre = self
-            .hooks
-            .as_ref()
-            .map(|hooks| hooks.run_pre_tool_use(name, &input_text));
+        let mut reporter = self.hook_progress.as_ref().map(ProgressReporter);
+        let pre = self.hooks.as_ref().map(|hooks| {
+            hooks.run_pre_tool_use_with_context(
+                name,
+                &input_text,
+                self.abort.as_ref(),
+                reporter
+                    .as_mut()
+                    .map(|reporter| reporter as &mut dyn runtime::HookProgressReporter),
+            )
+        });
         let effective_input = pre
             .as_ref()
             .and_then(HookRunResult::updated_input)
@@ -229,10 +258,26 @@ impl ToolHost {
             output = merge_hook_feedback(pre.messages(), output, false);
         }
         if let Some(hooks) = &self.hooks {
+            let reporter = reporter
+                .as_mut()
+                .map(|reporter| reporter as &mut dyn runtime::HookProgressReporter);
             let post = if is_error {
-                hooks.run_post_tool_use_failure(name, &effective_input, &output)
+                hooks.run_post_tool_use_failure_with_context(
+                    name,
+                    &effective_input,
+                    &output,
+                    self.abort.as_ref(),
+                    reporter,
+                )
             } else {
-                hooks.run_post_tool_use(name, &effective_input, &output, false)
+                hooks.run_post_tool_use_with_context(
+                    name,
+                    &effective_input,
+                    &output,
+                    false,
+                    self.abort.as_ref(),
+                    reporter,
+                )
             };
             let stopped = hook_stop(&post).is_some();
             is_error |= stopped;

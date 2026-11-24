@@ -71,6 +71,8 @@ pub struct EngineConfig {
     pub allowed_tools: Option<BTreeSet<String>>,
     /// PreToolUse / PostToolUse hooks run around every call.
     pub hooks: Option<HookRunner>,
+    /// Sees each hook command start and end.
+    pub hook_progress: Option<crate::tools::HookProgress>,
     /// Asked when the policy needs approval; without one such calls are denied.
     pub prompter: Option<SharedPrompter>,
     /// Runs calls in place of the registry.
@@ -111,6 +113,7 @@ impl EngineConfig {
             policy,
             allowed_tools: None,
             hooks: None,
+            hook_progress: None,
             prompter: None,
             executor: None,
             runtime_tools: false,
@@ -140,6 +143,7 @@ impl EngineConfig {
             policy,
             allowed_tools: None,
             hooks: None,
+            hook_progress: None,
             prompter: None,
             executor: None,
             runtime_tools: false,
@@ -199,6 +203,10 @@ pub struct TurnOutcome {
     /// The tool the model kept calling although every call was blocked as
     /// a repeat: the turn was ended for it (a note says so in `messages`).
     pub stopped_looping: Option<String>,
+    /// The root thread's request no longer fit the model's context window
+    /// and the turn failed for it (Infinity drops the input it could not
+    /// send). The caller can compact the session and run the turn again.
+    pub context_overflow: bool,
 }
 
 /// Errors starting or running the engine.
@@ -305,6 +313,9 @@ impl Engine {
         if let Some(hooks) = self.config.hooks {
             host = host.with_hooks(hooks);
         }
+        if let Some(progress) = self.config.hook_progress {
+            host = host.with_hook_progress(progress);
+        }
         if let Some(prompter) = self.config.prompter {
             host = host.with_prompter(prompter);
         }
@@ -320,6 +331,7 @@ impl Engine {
             host = host.with_abort(abort.clone());
         }
         let rewrites = crate::reply::Rewrites::default();
+        let watch = crate::watch::Watch::default();
         let host = Arc::new(host);
         let tools = ClawTool::all(&host, self.config.allowed_tools.as_ref());
         let completions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -333,6 +345,7 @@ impl Engine {
                 completions: Arc::clone(&completions),
                 guards: Some(Arc::clone(&guards)),
                 rewrites: Arc::clone(&rewrites),
+                watch: watch.clone(),
             }),
             &self.config.model,
         )
@@ -397,6 +410,7 @@ impl Engine {
         let mut seen_live = false;
         let mut interrupted = false;
         let mut stopped_looping = None;
+        let mut context_overflow = false;
         let mut root_text = String::new();
         // When every driver has exited, a message one of them sent last (a
         // child's report) may not have restarted its target yet: the run is
@@ -427,6 +441,7 @@ impl Engine {
                 }
                 Some(event) = events_rx.recv() => {
                     record(&event, &root_name, &mut root_text, &mut summary);
+                    context_overflow |= failed_on_overflow(&event, &watch);
                     on_event(&event);
                     // What the guards want a thread sent once its reply is
                     // done: a continuation of a cut-off reply, a reminder.
@@ -484,6 +499,7 @@ impl Engine {
         // Events emitted just before the last driver exited.
         while let Ok(event) = events_rx.try_recv() {
             record(&event, &root_name, &mut root_text, &mut summary);
+            context_overflow |= failed_on_overflow(&event, &watch);
             on_event(&event);
         }
         // Infinity reports one finished completion per slice, and a slice
@@ -524,6 +540,7 @@ impl Engine {
             messages,
             interrupted,
             stopped_looping,
+            context_overflow,
         })
     }
 }
@@ -588,6 +605,17 @@ fn record(event: &EngineEvent, root_id: &str, root_text: &mut String, summary: &
         }
         _ => {}
     }
+}
+
+/// Whether `event` is the root thread's completion failing because its
+/// request overflowed the context (Infinity reports a failed completion as
+/// an `Error:` info line).
+fn failed_on_overflow(event: &EngineEvent, watch: &crate::watch::Watch) -> bool {
+    matches!(event, EngineEvent::Agent {
+        thread,
+        root: true,
+        event: AgentEvent::Info { text },
+    } if text.starts_with("Error:") && watch.overflowed(thread))
 }
 
 /// Relays a thread handle's events into the engine's event channel.

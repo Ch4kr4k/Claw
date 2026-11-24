@@ -92,8 +92,8 @@ pub use approval_tokens::{
 };
 pub use background_jobs::{global_background_jobs, BackgroundJobs, JobRead, JobState, JobSummary};
 pub use bash::{
-    execute_bash, shell_program, turn_aborted, BashCommandInput, BashCommandOutput,
-    HostExecutionScope, TurnAbortScope,
+    current_turn_abort, execute_bash, shell_program, turn_aborted, BashCommandInput,
+    BashCommandOutput, HostExecutionScope, TurnAbortScope,
 };
 pub use bootstrap::{BootstrapPhase, BootstrapPlan};
 pub use branch_lock::{detect_branch_lock_collisions, BranchLockCollision, BranchLockIntent};

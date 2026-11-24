@@ -33,6 +33,7 @@ mod live_session;
 mod live_turn;
 mod permission_prompt;
 mod provider_client;
+mod provider_recovery;
 mod tool_executor;
 
 use cli_args::{parse_args, CliAction};

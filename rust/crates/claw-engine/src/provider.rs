@@ -41,7 +41,32 @@ pub struct ClawModelProvider {
     fallbacks: Option<Fallbacks>,
     observer: Option<RequestObserver>,
     error_text: Option<ErrorText>,
+    affordable: Option<AffordableBudget>,
+    image_text: Option<ImageText>,
 }
+
+/// The smaller reply budget to send a request to `model` again with after
+/// `error` (a 402 naming what the account can afford); `None` for any
+/// other error.
+pub type AffordableBudget = std::sync::Arc<dyn Fn(&str, &str) -> Option<u32> + Send + Sync>;
+
+/// How images reach a model that takes none (see
+/// [`ClawModelProvider::with_image_text`]).
+#[derive(Clone)]
+pub struct ImageText {
+    /// Whether `model` takes images (it may stop once it refused one).
+    pub accepts: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    /// Whether `error` is `model` refusing an image; notes it as text-only.
+    pub refused: ImageRefused,
+    /// Replaces the images in a request to `model` with text (a vision
+    /// model's description, or a note). Blocking.
+    pub convert: ImagesToText,
+}
+
+/// See [`ImageText::refused`].
+pub type ImageRefused = std::sync::Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+/// See [`ImageText::convert`].
+pub type ImagesToText = std::sync::Arc<dyn Fn(&str, &mut [ClawMessage]) + Send + Sync>;
 
 /// How a provider error reads to the user (recovery steps, request ids);
 /// `ApiError`'s own text otherwise.
@@ -107,7 +132,91 @@ impl ClawModelProvider {
             fallbacks: None,
             observer: None,
             error_text: None,
+            affordable: None,
+            image_text: None,
         }
+    }
+
+    /// Sends a request again with a smaller reply budget when `affordable`
+    /// names one for the error (instead of failing over to a fallback).
+    #[must_use]
+    pub fn with_affordable_budget(mut self, affordable: AffordableBudget) -> Self {
+        self.affordable = Some(affordable);
+        self
+    }
+
+    /// Hands every image to this provider, which turns them into text for
+    /// a model that takes none (and for one that refuses an image), instead
+    /// of Infinity's placeholder.
+    #[must_use]
+    pub fn with_image_text(mut self, image_text: ImageText) -> Self {
+        self.entry.supports_image_input = true;
+        self.image_text = Some(image_text);
+        self
+    }
+
+    /// `request`'s images as text when its model takes none.
+    async fn prepare_images(
+        &self,
+        request: &mut MessageRequest,
+        force: bool,
+    ) -> Result<(), ApiError> {
+        let Some(image_text) = &self.image_text else {
+            return Ok(());
+        };
+        if !has_images(request) || (!force && (image_text.accepts)(&request.model)) {
+            return Ok(());
+        }
+        let convert = std::sync::Arc::clone(&image_text.convert);
+        let model = request.model.clone();
+        let mut messages = std::mem::take(&mut request.messages);
+        request.messages = tokio::task::spawn_blocking(move || {
+            convert(&model, &mut messages);
+            messages
+        })
+        .await
+        .map_err(|error| {
+            ApiError::Io(std::io::Error::other(format!(
+                "describing images failed: {error}"
+            )))
+        })?;
+        Ok(())
+    }
+
+    /// `request` sent through `client`; once more after an error that a
+    /// smaller reply budget or images as text get around.
+    async fn send(
+        &self,
+        client: &ProviderClient,
+        request: &mut MessageRequest,
+    ) -> Result<MessageStream, ApiError> {
+        self.prepare_images(request, false).await?;
+        if let Some(observer) = &self.observer {
+            observer(client, request);
+        }
+        let error = match client.stream_message(request).await {
+            Ok(stream) => return Ok(stream),
+            Err(error) => error,
+        };
+        let text = error.to_string();
+        let budget = self
+            .affordable
+            .as_ref()
+            .and_then(|affordable| affordable(&request.model, &text));
+        let refused = self.image_text.as_ref().is_some_and(|image_text| {
+            has_images(request) && (image_text.refused)(&request.model, &text)
+        });
+        if let Some(budget) = budget {
+            request.max_tokens = budget;
+        } else if refused {
+            self.prepare_images(request, true).await?;
+        } else {
+            return Err(error);
+        }
+        if let Some(observer) = &self.observer {
+            observer(client, request);
+        }
+        client.stream_message(request).await
     }
 
     /// Words provider errors with `error_text`.
@@ -209,10 +318,7 @@ impl ModelProvider for ClawModelProvider {
         }
         let mut primary = message_request.clone();
         self.add_extra_body(&mut primary, follows_cut_off);
-        if let Some(observer) = &self.observer {
-            observer(&self.client, &primary);
-        }
-        match self.client.stream_message(&primary).await {
+        match self.send(&self.client, &mut primary).await {
             Ok(message_stream) => Ok(into_chunk_stream(
                 message_stream,
                 flags,
@@ -274,10 +380,7 @@ impl ClawModelProvider {
                 .max_tokens
                 .min(api::max_tokens_for_model(&attempt.model));
             self.add_extra_body(&mut attempt, follows_cut_off);
-            if let Some(observer) = &self.observer {
-                observer(&client, &attempt);
-            }
-            let error = match client.stream_message(&attempt).await {
+            let error = match self.send(&client, &mut attempt).await {
                 Ok(message_stream) => {
                     return Ok(into_chunk_stream(
                         message_stream,
@@ -343,6 +446,8 @@ pub struct ClawPrompt {
     pub guards: Option<std::sync::Arc<crate::guards::TurnGuards>>,
     /// Reply text replaced in later requests (see [`crate::reply`]).
     pub rewrites: crate::reply::Rewrites,
+    /// Stalls and context overflows (see [`crate::watch`]).
+    pub watch: crate::watch::Watch,
 }
 
 /// See [`ClawPrompt::resolve_name`].
@@ -417,12 +522,22 @@ impl ModelProvider for ClawPrompt {
             model_id: model_id.to_string(),
             request: request.clone(),
         };
-        let inner = crate::reply::REPLY_FLAGS
-            .scope(
-                std::sync::Arc::clone(&flags),
-                self.inner.invoke_model(model_id, request),
-            )
-            .await?;
+        self.watch.begin(&thread);
+        let deadline = crate::watch::stall_timeout(model_id)
+            .map(|waited| (tokio::time::Instant::now() + waited, waited));
+        let call = crate::reply::REPLY_FLAGS.scope(
+            std::sync::Arc::clone(&flags),
+            self.inner.invoke_model(model_id, request),
+        );
+        let inner = match deadline {
+            Some((at, waited)) => match tokio::time::timeout_at(at, call).await {
+                Ok(inner) => inner,
+                Err(_) => return Err(self.watch.stalled(waited)),
+            },
+            None => call.await,
+        }
+        .inspect_err(|error| self.watch.note_error(&thread, error))?;
+        let inner = self.watch.stream(inner, thread.clone(), deadline);
         Ok(crate::reply::reply_stream(
             inner,
             crate::reply::ReplyContext {
@@ -609,6 +724,15 @@ fn assistant_block(item: AssistantContent) -> Option<InputContentBlock> {
             })
         }
     }
+}
+
+fn has_images(request: &MessageRequest) -> bool {
+    request.messages.iter().any(|message| {
+        message
+            .content
+            .iter()
+            .any(|block| matches!(block, InputContentBlock::Image { .. }))
+    })
 }
 
 /// How the engine should treat a claw API error.

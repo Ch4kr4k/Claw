@@ -145,6 +145,7 @@ fn config_with_images(
         registry,
         allowed_tools: None,
         hooks: None,
+        hook_progress: None,
         prompter: None,
         executor: None,
         runtime_tools: false,
@@ -934,4 +935,44 @@ fn edited_code_is_checked_before_the_turn_ends() {
         .expect("turn");
     assert_eq!(summary.final_text, "Checked it.");
     assert_eq!(requests.lock().unwrap().len(), 3);
+}
+
+/// A model whose every request is refused as too large for its window.
+struct OverflowingModel;
+
+#[async_trait]
+impl CompletionModel for OverflowingModel {
+    async fn stream(&self, _request: CompletionRequest) -> Result<ModelStream, CompletionError> {
+        Err(CompletionError::provider(
+            infinity_provider_protocol::ErrorClass::ContextOverflow,
+            "prompt is too long",
+        ))
+    }
+}
+
+#[test]
+fn a_turn_that_no_longer_fits_reports_the_overflow() {
+    let (mut config, _) = config(PermissionMode::ReadOnly, |_| text("unused"));
+    let entry = ModelEntry {
+        model_id: "scripted".to_string(),
+        display_name: "scripted".to_string(),
+        context_window: 200_000,
+        max_output_tokens: None,
+        supports_image_input: false,
+    };
+    config.provider = Arc::new(SingleModelProvider::new(entry, OverflowingModel));
+    let outcome = Engine::new(config)
+        .run_turn_blocking(&[], "a prompt", TurnControl::default(), |_| {})
+        .expect("engine run");
+    assert!(outcome.context_overflow);
+    assert!(!outcome.interrupted);
+}
+
+#[test]
+fn a_turn_that_fits_reports_no_overflow() {
+    let (config, _) = config(PermissionMode::ReadOnly, |_| text("fine"));
+    let outcome = Engine::new(config)
+        .run_turn_blocking(&[], "a prompt", TurnControl::default(), |_| {})
+        .expect("engine run");
+    assert!(!outcome.context_overflow);
 }

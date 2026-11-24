@@ -190,6 +190,13 @@ pub fn turn_aborted() -> bool {
     })
 }
 
+/// The abort signal of the turn running tools on this thread, for work
+/// that starts a turn of its own (a sub-agent stops with its parent).
+#[must_use]
+pub fn current_turn_abort() -> Option<crate::HookAbortSignal> {
+    TURN_ABORT.with(|signal| signal.borrow().clone())
+}
+
 /// Why a command was ended early.
 enum Ended {
     Timeout,
