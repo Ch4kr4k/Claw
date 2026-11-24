@@ -425,6 +425,11 @@ more than the current mode, you are asked:
   `halt`), and a second word that is a number or a path is ignored. The
   desktop app's **Always allow** works the same way.
 - **N** (or Enter): refuse. The model is told and continues.
+- **No one to answer** (stdin not a terminal and at its end: a script,
+  a scheduled task, `< /dev/null`): the call is refused, and the model is
+  told nobody can approve it, not to reach the same result another way, and
+  to finish what it can and name the command for you to run. The prompt
+  itself goes to stderr, so `--output-format json` output stays valid JSON.
 
 You are always asked, even in `workspace-write`, for:
 

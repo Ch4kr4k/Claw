@@ -290,6 +290,7 @@ impl HarnessWorkspace {
 struct ScenarioRun {
     response: Value,
     stdout: String,
+    stderr: String,
 }
 
 #[derive(Debug, Clone)]
@@ -368,6 +369,7 @@ fn run_case(case: ScenarioCase, workspace: &HarnessWorkspace, base_url: &str) ->
     ScenarioRun {
         response: parse_json_output(&stdout),
         stdout,
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     }
 }
 
@@ -636,8 +638,10 @@ fn assert_bash_stdout_roundtrip(_: &HarnessWorkspace, run: &ScenarioRun) {
 }
 
 fn assert_bash_permission_prompt_approved(_: &HarnessWorkspace, run: &ScenarioRun) {
-    assert!(run.stdout.contains("Permission required: bash"));
-    assert!(run.stdout.contains("Allow? [y]es / [a]lways for"));
+    // The prompt goes to stderr: stdout is only the JSON answer.
+    assert!(run.stderr.contains("Permission required: bash"));
+    assert!(run.stderr.contains("Allow? [y]es / [a]lways for"));
+    assert!(!run.stdout.contains("Permission required"));
     assert_eq!(run.response["iterations"], Value::from(2));
     assert_eq!(
         run.response["tool_results"][0]["is_error"],
@@ -654,8 +658,10 @@ fn assert_bash_permission_prompt_approved(_: &HarnessWorkspace, run: &ScenarioRu
 }
 
 fn assert_bash_permission_prompt_denied(_: &HarnessWorkspace, run: &ScenarioRun) {
-    assert!(run.stdout.contains("Permission required: bash"));
-    assert!(run.stdout.contains("Allow? [y]es / [a]lways for"));
+    // The prompt goes to stderr: stdout is only the JSON answer.
+    assert!(run.stderr.contains("Permission required: bash"));
+    assert!(run.stderr.contains("Allow? [y]es / [a]lways for"));
+    assert!(!run.stdout.contains("Permission required"));
     assert_eq!(run.response["iterations"], Value::from(2));
     let tool_output = run.response["tool_results"][0]["output"]
         .as_str()

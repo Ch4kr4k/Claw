@@ -90,18 +90,21 @@ impl runtime::PermissionPrompter for CliPermissionPrompter {
             };
         }
 
-        // Not a terminal (piped stdin, tests): the plain typed prompt.
+        // Not a terminal (piped stdin, scripts, tests): the plain typed
+        // prompt, on stderr so stdout stays the answer (`--output-format
+        // json` is parsed by scripts).
         let subject = command
             .clone()
             .unwrap_or_else(|| truncate_for_summary(&request.input, 300));
         let yellow = "\x1b[33m";
         // The box has its own indent; wrap long lines inside the right margin
         // and keep the `|` gutter on wrapped lines.
-        let cols = runtime::turn_keys::stdout_is_terminal()
+        let cols = io::stderr()
+            .is_terminal()
             .then(|| crossterm::terminal::size().ok())
             .flatten()
             .map(|(cols, _)| usize::from(cols));
-        let mut boxed = render::MarginWriter::with_width(io::stdout(), cols, 0);
+        let mut boxed = render::MarginWriter::with_width(io::stderr(), cols, 0);
         let _ = writeln!(boxed);
         let _ = writeln!(
             boxed,
@@ -119,13 +122,22 @@ impl runtime::PermissionPrompter for CliPermissionPrompter {
         }
         let _ = writeln!(boxed, "{yellow}  +--{STYLE_RESET}");
         let _ = boxed.flush();
-        print!(
+        eprint!(
             "{yellow}  Allow? [y]es / [a]lways for `{always_label}` this session / [N]o: {STYLE_RESET}"
         );
-        let _ = io::stdout().flush();
+        let _ = io::stderr().flush();
 
         let mut response = String::new();
         match io::stdin().read_line(&mut response) {
+            // End of input: nobody is there to answer (a script, a scheduled
+            // run, stdin from /dev/null). Saying "the user declined" would
+            // be false and invites asking again.
+            Ok(0) => {
+                eprintln!();
+                runtime::PermissionPromptDecision::Deny {
+                    reason: unattended_denial(&request.tool_name),
+                }
+            }
             Ok(_) => {
                 let normalized = response.trim().to_ascii_lowercase();
                 if matches!(normalized.as_str(), "a" | "always") {
@@ -150,4 +162,11 @@ impl runtime::PermissionPrompter for CliPermissionPrompter {
             },
         }
     }
+}
+
+/// Why a call that needs approval was refused when nobody can give it.
+pub(crate) fn unattended_denial(tool_name: &str) -> String {
+    format!(
+        "tool '{tool_name}' needs the user's approval, and nobody can give it: claw is running unattended (no input to answer the prompt). Do not try to reach the same result another way (a different command, a script, moving files instead of deleting them). Finish what you can without it, then tell the user exactly which command needs approval, so they can run it themselves or rerun claw with a wider --permission-mode or an allow rule."
+    )
 }
