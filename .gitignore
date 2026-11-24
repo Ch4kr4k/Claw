@@ -53,3 +53,5 @@ rust/.claw.json
 
 # Explicitly track all dotfiles except .gitignore (which is tracked by default)
 !.gitignore
+# Eval runs (scripts/run-evals.py)
+evals/results/

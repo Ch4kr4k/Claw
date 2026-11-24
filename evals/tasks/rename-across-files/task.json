@@ -1,0 +1,5 @@
+{
+  "prompt": "Rename the function get_usr to get_user everywhere in this project (definition, callers, tests). Don't leave an alias behind.",
+  "check": "! grep -rn 'get_usr\\b' --include=*.py app tests && python3 -m unittest discover -s tests -t . -q && python3 -m unittest discover -s .eval_check -q",
+  "skills": ["refactor", "multi-file"]
+}

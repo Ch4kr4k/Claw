@@ -1,0 +1,5 @@
+{
+  "prompt": "backup.sh breaks on file and directory names with spaces. Fix it so it works for any file name.",
+  "check": "sh .eval_check/check.sh",
+  "skills": ["shell", "debugging"]
+}

@@ -1,0 +1,5 @@
+{
+  "prompt": "Add a --lines option to count.py: with it, the script prints the number of lines in the file instead of the number of words. Keep the default behavior unchanged.",
+  "check": "python3 -m unittest discover -s .eval_check -q",
+  "skills": ["feature", "python", "cli"]
+}

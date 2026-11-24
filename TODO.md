@@ -6,10 +6,11 @@
 custom JSON-lines protocol instead of ACP (see MANUAL "Desktop app" and
 ARCHITECTURE "Desktop app"). Since then: Solarized theme, chat/terminal tabs,
 multi-delete, incognito, collapsible sidebar, highlighted code, images,
-Settings (skills, MCP, tools, scheduled tasks, notifications). Still open:
-ACP for Zed, image attachments sent to vision models (attach only adds paths
-now), diffs for edits (reuse `diff_view`), scheduled tasks while the app is
-closed (a systemd timer running `claw -p`), a WebSocket gateway.
+Settings (skills, MCP, tools, scheduled tasks, notifications). Done
+2026-11-24: edits shown as unified diffs, scheduled tasks while the app is
+closed (systemd user timer → `claw-desktop --run-due-tasks`); attached
+images already reached the model (and now reach text-only models as
+`visionModel` descriptions). Still open: ACP for Zed, a WebSocket gateway.
 
 Original plan:
 
@@ -57,8 +58,11 @@ tasks, and keep it only if task success measurably improves.
 
 Prerequisites before starting:
 
-- A repeatable task suite with automatic pass/fail checks (session logs in
-  `.claw/sessions/` are the raw material; LeanGate's type-check results and
+- A repeatable task suite with automatic pass/fail checks. **Started
+  2026-11-24:** `evals/` (six tasks with hidden checks and reference
+  solutions) and `scripts/run-evals.py` (pass rate, time, tokens, baseline
+  comparison); see `evals/README.md`. Next: more tasks mined from failed
+  sessions in `.claw/sessions/` (LeanGate's type-check results and
   `RepoSignals` failures can be graders).
 - Explicit hook points in the engine's turn (`claw-engine`: `ToolHost::run`,
   `reply.rs`, `guards.rs`) for the four lifecycle stages (today: system

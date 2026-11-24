@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""Runs claw on the task suite in evals/tasks and scores it.
+
+Each task is a directory with:
+
+  task.json   {"prompt": ..., "check": shell command, optional "timeout_secs",
+               "permission_mode" (default workspace-write), "skills": [...]}
+  workspace/  the project claw starts in (copied to a scratch directory and
+              committed to a fresh git repository first)
+  check/      hidden files the check uses; copied to .eval_check/ only after
+              claw has finished, so the model never sees them
+  solution/   a reference solution laid over the workspace (for --self-test)
+
+A task passes when its check exits 0 in the scratch directory.
+
+  scripts/run-evals.py                          # every task, claw from PATH
+  scripts/run-evals.py --model local/cybertiel-35b-a3b --repeat 3
+  scripts/run-evals.py --only rename --keep     # keep the scratch dirs
+  scripts/run-evals.py --baseline evals/results/<earlier>.json
+  scripts/run-evals.py --self-test              # checks fail on the
+                                                # workspace, pass on solution/
+
+Results go to evals/results/<UTC time>-<model>.json (git-ignored).
+"""
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TASKS = ROOT / "evals" / "tasks"
+RESULTS = ROOT / "evals" / "results"
+CHECK_DIR = ".eval_check"
+CHECK_TIMEOUT = 120
+
+
+def load_tasks(tasks_dir, only=None):
+    tasks = []
+    for path in sorted(Path(tasks_dir).iterdir()):
+        spec_path = path / "task.json"
+        if not spec_path.is_file():
+            continue
+        if only and not any(pattern in path.name for pattern in only):
+            continue
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        for key in ("prompt", "check"):
+            if not isinstance(spec.get(key), str) or not spec[key].strip():
+                raise SystemExit(f"{spec_path}: `{key}` must be a non-empty string")
+        spec["name"] = path.name
+        spec["dir"] = path
+        tasks.append(spec)
+    return tasks
+
+
+def git(cwd, *args):
+    subprocess.run(
+        ["git", "-c", "user.name=eval", "-c", "user.email=eval@localhost", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+    )
+
+
+def prepare(task, root):
+    """A scratch copy of the task's workspace, committed to a new repo."""
+    work = Path(tempfile.mkdtemp(prefix=f"claw-eval-{task['name']}-", dir=root))
+    workspace = task["dir"] / "workspace"
+    if workspace.is_dir():
+        shutil.copytree(workspace, work, dirs_exist_ok=True)
+    git(work, "init", "-q")
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "--allow-empty", "-m", "task start")
+    return work
+
+
+def run_check(task, work):
+    hidden = task["dir"] / "check"
+    if hidden.is_dir():
+        shutil.copytree(hidden, work / CHECK_DIR, dirs_exist_ok=True)
+    try:
+        done = subprocess.run(
+            ["sh", "-c", task["check"]],
+            cwd=work,
+            capture_output=True,
+            text=True,
+            timeout=CHECK_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"check timed out after {CHECK_TIMEOUT}s"
+    output = (done.stdout + done.stderr).strip()
+    return done.returncode == 0, output[-2000:]
+
+
+def last_json_object(text):
+    """The last top-level JSON object printed (claw may print notes first)."""
+    decoder = json.JSONDecoder()
+    found = None
+    index = text.find("{")
+    while index != -1:
+        try:
+            value, end = decoder.raw_decode(text, index)
+        except ValueError:
+            index = text.find("{", index + 1)
+            continue
+        if isinstance(value, dict):
+            found = value
+        index = text.find("{", end)
+    return found
+
+
+def run_claw(args, task, work):
+    command = [args.claw, "--permission-mode", task.get("permission_mode", "workspace-write")]
+    if args.model:
+        command += ["--model", args.model]
+    command += ["--output-format", "json", "prompt", task["prompt"]]
+    timeout = int(task.get("timeout_secs", args.timeout))
+    started = time.monotonic()
+    try:
+        done = subprocess.run(
+            command,
+            cwd=work,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+        )
+        returncode, stdout, stderr = done.returncode, done.stdout, done.stderr
+    except subprocess.TimeoutExpired as error:
+        returncode = None
+        stdout = error.stdout.decode() if isinstance(error.stdout, bytes) else (error.stdout or "")
+        stderr = f"timed out after {timeout}s"
+    seconds = round(time.monotonic() - started, 1)
+    report = last_json_object(stdout) or {}
+    usage = report.get("usage") or {}
+    return {
+        "claw_exit": returncode,
+        "seconds": seconds,
+        "iterations": report.get("iterations"),
+        "tool_calls": len(report.get("tool_uses") or []),
+        "input_tokens": usage.get("input_tokens"),
+        "output_tokens": usage.get("output_tokens"),
+        "model": report.get("model"),
+        "claw_error": None if returncode == 0 else (stderr or stdout).strip()[-1000:],
+    }
+
+
+def run_task(args, task, attempt, root):
+    work = prepare(task, root)
+    try:
+        result = {"task": task["name"], "attempt": attempt}
+        result.update(run_claw(args, task, work))
+        passed, check_output = run_check(task, work)
+        result["passed"] = passed
+        result["check_output"] = check_output
+        if args.keep:
+            result["workdir"] = str(work)
+        return result
+    finally:
+        if not args.keep:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+def self_test(tasks, root):
+    """Every check must fail on the untouched workspace and pass on the
+    reference solution; returns the problems found."""
+    problems = []
+    for task in tasks:
+        work = prepare(task, root)
+        try:
+            passed, _ = run_check(task, work)
+            if passed:
+                problems.append(f"{task['name']}: check passes without any change")
+            shutil.rmtree(work / CHECK_DIR, ignore_errors=True)
+            solution = task["dir"] / "solution"
+            if not solution.is_dir():
+                problems.append(f"{task['name']}: no solution/ to test the check with")
+                continue
+            shutil.copytree(solution, work, dirs_exist_ok=True)
+            passed, output = run_check(task, work)
+            if not passed:
+                problems.append(f"{task['name']}: check fails on the solution:\n{output}")
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        print(f"  {task['name']}: {'ok' if not problems or not problems[-1].startswith(task['name']) else 'PROBLEM'}")
+    return problems
+
+
+def summarize(results):
+    by_task = {}
+    for result in results:
+        by_task.setdefault(result["task"], []).append(result)
+    rows = []
+    for name, runs in sorted(by_task.items()):
+        passes = sum(run["passed"] for run in runs)
+        seconds = sorted(run["seconds"] for run in runs)
+        rows.append({
+            "task": name,
+            "passed": passes,
+            "runs": len(runs),
+            "median_seconds": seconds[len(seconds) // 2],
+            "output_tokens": sum(run["output_tokens"] or 0 for run in runs),
+        })
+    return rows
+
+
+def pass_rates(path):
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    return {row["task"]: row["passed"] / row["runs"] for row in data["summary"]}
+
+
+def print_report(rows, baseline=None):
+    width = max([len(row["task"]) for row in rows] + [4])
+    print(f"\n{'task':<{width}}  pass   time  out-tok" + ("  vs baseline" if baseline else ""))
+    total_pass = total_runs = 0
+    regressions = []
+    for row in rows:
+        total_pass += row["passed"]
+        total_runs += row["runs"]
+        line = (
+            f"{row['task']:<{width}}  {row['passed']}/{row['runs']:<3} "
+            f"{row['median_seconds']:>5.0f}s  {row['output_tokens']:>7}"
+        )
+        if baseline is not None:
+            before = baseline.get(row["task"])
+            now = row["passed"] / row["runs"]
+            if before is None:
+                line += "  new"
+            elif now < before:
+                line += f"  WORSE ({before:.0%} -> {now:.0%})"
+                regressions.append(row["task"])
+            elif now > before:
+                line += f"  better ({before:.0%} -> {now:.0%})"
+        print(line)
+    rate = total_pass / total_runs if total_runs else 0.0
+    print(f"\npassed {total_pass}/{total_runs} ({rate:.0%})")
+    return regressions
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--claw", default=os.environ.get("CLAW_BIN", "claw"), help="claw binary (default: claw on PATH, or $CLAW_BIN)")
+    parser.add_argument("--model", help="model to run (default: claw's own default)")
+    parser.add_argument("--tasks", default=str(TASKS), help="task directory")
+    parser.add_argument("--only", action="append", help="run tasks whose name contains this (repeatable)")
+    parser.add_argument("--repeat", type=int, default=1, help="runs per task (models are not deterministic)")
+    parser.add_argument("--timeout", type=int, default=900, help="seconds per claw run unless a task sets timeout_secs")
+    parser.add_argument("--keep", action="store_true", help="keep the scratch directories")
+    parser.add_argument("--baseline", help="an earlier results file to compare pass rates with")
+    parser.add_argument("--out", default=str(RESULTS), help="where results files go")
+    parser.add_argument("--fail-on-regression", action="store_true", help="exit 1 when a task passes less often than in --baseline")
+    parser.add_argument("--self-test", action="store_true", help="check the checks against workspace/ and solution/; no claw run")
+    args = parser.parse_args(argv)
+
+    # claw runs in each task's scratch directory: a relative path to it
+    # (rust/target/debug/claw) must not be read from there.
+    if os.sep in args.claw:
+        args.claw = str(Path(args.claw).resolve())
+    tasks = load_tasks(args.tasks, args.only)
+    if not tasks:
+        print("no tasks found", file=sys.stderr)
+        return 2
+    scratch = Path(tempfile.mkdtemp(prefix="claw-evals-"))
+    try:
+        if args.self_test:
+            print(f"self-test of {len(tasks)} task(s):")
+            problems = self_test(tasks, scratch)
+            for problem in problems:
+                print(f"PROBLEM {problem}", file=sys.stderr)
+            return 1 if problems else 0
+        if shutil.which(args.claw) is None and not Path(args.claw).is_file():
+            print(f"claw binary not found: {args.claw}", file=sys.stderr)
+            return 2
+        results = []
+        for task in tasks:
+            for attempt in range(1, args.repeat + 1):
+                print(f"[{task['name']} #{attempt}] running…", flush=True)
+                result = run_task(args, task, attempt, scratch)
+                verdict = "pass" if result["passed"] else "FAIL"
+                print(f"[{task['name']} #{attempt}] {verdict} in {result['seconds']}s", flush=True)
+                results.append(result)
+    finally:
+        if not args.keep:
+            shutil.rmtree(scratch, ignore_errors=True)
+
+    rows = summarize(results)
+    baseline = pass_rates(args.baseline) if args.baseline else None
+    regressions = print_report(rows, baseline)
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    model = results[0].get("model") or args.model or "default"
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / f"{stamp}-{re.sub(r'[^A-Za-z0-9._-]+', '_', model)}.json"
+    path.write_text(json.dumps({
+        "created": stamp,
+        "model": model,
+        "claw": args.claw,
+        "repeat": args.repeat,
+        "summary": rows,
+        "results": results,
+    }, indent=2) + "\n", encoding="utf-8")
+    print(f"results: {path}")
+    return 1 if args.fail_on_regression and regressions else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

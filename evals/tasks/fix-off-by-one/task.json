@@ -1,0 +1,5 @@
+{
+  "prompt": "The tests in this project fail: moving_average in stats.py returns the wrong number of windows. Fix the bug.",
+  "check": "python3 -m unittest discover -s .eval_check -q",
+  "skills": ["debugging", "python"]
+}

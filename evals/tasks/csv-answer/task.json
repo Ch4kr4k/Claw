@@ -1,0 +1,5 @@
+{
+  "prompt": "Using data/sales.csv, work out the total revenue (units times unit_price) of the North region in 2025. Write just the number, with two decimals, to ANSWER.txt.",
+  "check": "test \"$(tr -d ' \\n' < ANSWER.txt)\" = 1457.13",
+  "skills": ["data", "reading"]
+}
