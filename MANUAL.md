@@ -164,7 +164,10 @@ tools, models and sessions are the same as in the terminal.
 - **Composer:** Enter sends, Shift+Enter adds a line; **Stop** ends the reply
   and any command it is running (with everything that command started),
   **Retry** under the last reply sends the last message again, **Attach**
-  adds file paths to the message.
+  adds file paths to the message; attached images are sent to the model with
+  it (a model that takes no images gets `visionModel`'s description).
+- **Edits:** a file write or edit shows as a coloured unified diff (the
+  model itself gets a one-line summary).
 - **Quit:** Ctrl+Q ends every chat's agent and closes the app. Closing the
   window does the same.
 - **Settings** (bottom of the sidebar, or Ctrl+,):
@@ -183,7 +186,13 @@ tools, models and sessions are the same as in the terminal.
   - *Scheduled tasks:* a name, a cron schedule (`0 9 * * *`, `*/30 * * * *`,
     `@daily`, ...), a folder and a prompt. The app runs it in a new chat at
     those times while it is open, and notifies you; **Run now** runs it at
-    once.
+    once. **Run while the app is closed too** installs a systemd user timer
+    (`claw-scheduled-tasks.timer`, every minute) that runs due tasks with
+    `claw prompt` in their folder while no window is open, notifies you with
+    the start of the answer, and logs to `~/.claw/scheduled-tasks.log`; a
+    task missed while the computer was off runs once at the next tick.
+    Turning it off removes the timer. Such runs have no one to approve
+    commands, so calls that need approval are refused.
 
 Commands run without a terminal, so prompts such as `emerge --ask` cannot be
 answered; claw tells the model to use non-interactive flags, and adds a hint

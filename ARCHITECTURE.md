@@ -615,7 +615,7 @@ directory, the only place the sandbox lets the script reach.
 | Project config | `.claw.json`, `.claw/settings.json`, `.claw/settings.local.json` (see [`USAGE.md`](./USAGE.md#config-file-resolution-order)); only presentation keys apply until trusted |
 | Project config trust | `~/.claw/trusted-project-configs.json` (mode 0600): canonical path → SHA-256 of the parsed file, written only by `claw trust` and user edits through claw (`runtime/src/project_trust.rs`) |
 | Known workspaces | `~/.claw/workspaces.txt`: every folder claw started a session in, for the desktop app |
-| Desktop app state | `~/.claw/desktop.json` (projects, chat titles, which sessions the app started, preferences, scheduled tasks); project instructions in `<folder>/.claw/instructions.md`; skills, MCP servers and turned-off tools go to claw's own `~/.claw/skills` and `~/.claw/settings.json` |
+| Desktop app state | `~/.claw/desktop.json` (projects, chat titles, which sessions the app started, preferences, scheduled tasks); `~/.claw/desktop.pid` (the open window: `claw-desktop --run-due-tasks`, run by `~/.config/systemd/user/claw-scheduled-tasks.timer`, leaves tasks to it; see `claw-desktop/src/headless.rs`); project instructions in `<folder>/.claw/instructions.md`; skills, MCP servers and turned-off tools go to claw's own `~/.claw/skills` and `~/.claw/settings.json` |
 
 ## Desktop app
 

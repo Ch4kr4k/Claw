@@ -152,6 +152,47 @@ fn send_tool_result(name: &str, output: &str, is_error: bool) {
     emit(&json!({"ev": "tool_result", "name": name, "output": text, "is_error": is_error}));
 }
 
+/// Diff lines shown for one edit in the app.
+const EDIT_DIFF_MAX_LINES: usize = 400;
+
+/// What the app shows for a finished write or edit: the change summary and
+/// the unified diff (the model gets a one-line summary). `None` for other
+/// tools or output that isn't a file change.
+fn edit_diff(name: &str, raw: &str) -> Option<String> {
+    if !matches!(name, "write_file" | "Write" | "edit_file" | "Edit") {
+        return None;
+    }
+    let parsed: Value = serde_json::from_str(raw).ok()?;
+    let path = parsed
+        .get("filePath")
+        .or_else(|| parsed.get("path"))
+        .and_then(Value::as_str)?;
+    let mut hunks = parsed
+        .get("structuredPatch")
+        .map(crate::diff_view::Hunk::from_structured_patch)
+        .unwrap_or_default();
+    if parsed.get("type").and_then(Value::as_str) == Some("create") {
+        let content = parsed
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        hunks = vec![crate::diff_view::Hunk {
+            old_start: 0,
+            new_start: 1,
+            lines: content.lines().map(|line| format!("+{line}")).collect(),
+        }];
+    }
+    if hunks.iter().all(|hunk| hunk.lines.is_empty()) {
+        return None;
+    }
+    let (added, removed) = crate::diff_view::line_counts(&hunks);
+    Some(format!(
+        "{}\n{}",
+        crate::diff_view::change_summary(added, removed),
+        crate::diff_view::unified_text(path, &hunks, EDIT_DIFF_MAX_LINES)
+    ))
+}
+
 /// Waits for the reply to request `id`; `None` when the turn was cancelled
 /// or the app went away.
 fn wait_reply(id: u64) -> Option<Reply> {
@@ -895,10 +936,23 @@ impl EngineView {
             EngineEvent::Tool(ToolActivity::Started { .. }) => {}
             EngineEvent::Tool(ToolActivity::Finished {
                 name,
+                input,
                 output,
                 is_error,
                 ..
-            }) => send_tool_result(name, output, *is_error),
+            }) => {
+                // Taken for every call, so the store never fills up.
+                let raw = crate::live_engine::take_raw_result(name, input);
+                match raw
+                    .filter(|_| !*is_error)
+                    .and_then(|raw| edit_diff(name, &raw))
+                {
+                    Some(diff) => emit(
+                        &json!({"ev": "tool_result", "name": name, "output": diff, "is_error": false}),
+                    ),
+                    None => send_tool_result(name, output, *is_error),
+                }
+            }
         }
     }
 
@@ -924,5 +978,39 @@ impl EngineView {
         if crate::live_engine::ENGINE_TOOLS.contains(&name) {
             send_tool_result(name, "", false);
         }
+    }
+}
+
+#[cfg(test)]
+mod edit_diff_tests {
+    use super::edit_diff;
+
+    #[test]
+    fn an_edit_shows_as_a_unified_diff() {
+        let raw = serde_json::json!({
+            "filePath": "src/a.rs",
+            "structuredPatch": [{"oldStart": 3, "oldLines": 1, "newStart": 3, "newLines": 1,
+                "lines": [" keep", "-old", "+new"]}],
+        })
+        .to_string();
+        let diff = edit_diff("edit_file", &raw).expect("diff");
+        assert!(
+            diff.contains("--- a/src/a.rs\n+++ b/src/a.rs\n@@ -3,2 +3,2 @@\n keep\n-old\n+new\n"),
+            "{diff}"
+        );
+    }
+
+    #[test]
+    fn a_new_file_shows_as_added_lines() {
+        let raw = serde_json::json!({"type": "create", "filePath": "n.txt", "content": "a\nb\n"})
+            .to_string();
+        let diff = edit_diff("write_file", &raw).expect("diff");
+        assert!(diff.contains("+a\n+b\n"), "{diff}");
+    }
+
+    #[test]
+    fn other_tools_keep_their_output() {
+        assert_eq!(edit_diff("bash", "{}"), None);
+        assert_eq!(edit_diff("edit_file", "not json"), None);
     }
 }

@@ -78,6 +78,10 @@ pub struct Store {
     pub text_size: u16,
     #[serde(default)]
     pub tasks: Vec<ScheduledTask>,
+    /// Scheduled tasks also run while the app is closed (a systemd user
+    /// timer; see `headless.rs`).
+    #[serde(default)]
+    pub run_when_closed: bool,
 }
 
 impl Default for Store {
@@ -96,6 +100,7 @@ impl Default for Store {
             show_thinking: false,
             text_size: default_text_size(),
             tasks: Vec::new(),
+            run_when_closed: false,
         }
     }
 }

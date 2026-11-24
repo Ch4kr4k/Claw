@@ -6,6 +6,7 @@
 //! sessions started in the terminal, grouped under projects.
 
 mod agent;
+mod headless;
 mod markdown_view;
 mod sessions;
 mod settings;
@@ -37,6 +38,10 @@ const MONO: Font = Font::MONOSPACE;
 const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
 pub fn main() -> iced::Result {
+    // The systemd timer's run (see headless.rs): no window.
+    if std::env::args().any(|arg| arg == headless::RUN_DUE_FLAG) {
+        std::process::exit(headless::run_due_tasks());
+    }
     // Draw on the low-power GPU (a laptop's integrated one) unless told otherwise:
     // on the discrete GPU the window took 374 MiB that a local model running on a
     // 4 GB card needs. WGPU_POWER_PREF=high brings it back; ICED_BACKEND=tiny-skia
@@ -440,6 +445,7 @@ enum Message {
     DefaultFolderPicked(Option<PathBuf>),
     SetNotify(bool),
     SetShowThinking(bool),
+    SetRunWhenClosed(bool),
     SetTextSize(u16),
     SkillSource(String),
     SkillBrowseFolder,
@@ -470,6 +476,8 @@ enum Message {
 
 impl App {
     fn new() -> (Self, Task<Message>) {
+        // The timer's runs leave scheduled tasks to the open app.
+        headless::note_app_running();
         let store = Store::load();
         let (default_model, models) = store::model_choices();
         let cwd = store.new_chat_folder();
@@ -1129,6 +1137,20 @@ impl App {
                 self.store.notify_done = on;
                 self.store.save();
             }
+            Message::SetRunWhenClosed(on) => match headless::set_timer(on) {
+                Ok(()) => {
+                    self.store.run_when_closed = on;
+                    self.store.save();
+                    self.notice = Some(if on {
+                        "Scheduled tasks now also run while the app is closed.".to_string()
+                    } else {
+                        "Scheduled tasks run only while the app is open.".to_string()
+                    });
+                }
+                Err(error) => {
+                    self.notice = Some(format!("Could not change the timer: {error}"));
+                }
+            },
             Message::SetShowThinking(on) => {
                 self.store.show_thinking = on;
                 self.store.save();
@@ -1393,24 +1415,11 @@ impl App {
     }
 
     fn run_due_tasks(&mut self) -> Task<Message> {
-        use chrono::TimeZone;
-        let now = chrono::Local::now();
-        let due: Vec<(usize, ScheduledTask)> = self
-            .store
-            .tasks
-            .iter()
-            .enumerate()
-            .filter(|(_, task)| task.enabled)
-            .filter_map(|(index, task)| {
-                let schedule = runtime::scheduler::CronSchedule::parse(&task.schedule).ok()?;
-                let since = task.last_run_ms.unwrap_or(self.started_ms);
-                let since = chrono::Local
-                    .timestamp_millis_opt(i64::try_from(since).ok()?)
-                    .single()?;
-                let next = schedule.next_after(&since)?;
-                (next <= now).then(|| (index, task.clone()))
-            })
-            .collect();
+        let due: Vec<(usize, ScheduledTask)> =
+            headless::due_tasks(&self.store.tasks, sessions::now_ms(), self.started_ms)
+                .into_iter()
+                .map(|index| (index, self.store.tasks[index].clone()))
+                .collect();
         for (index, task) in due {
             self.run_task(index, &task);
             notify("Scheduled task started", &task.name);
@@ -3136,7 +3145,10 @@ impl App {
         let state = &self.settings;
         let mut list = column![
             setting_title("Schedule a task"),
-            text("claw runs the prompt in a new chat on schedule while this app is open (it does not run when the app is closed). The schedule is cron: minute hour day month weekday. Examples: \"0 9 * * *\" every day at 9:00, \"*/30 * * * *\" every 30 minutes, \"0 18 * * 1-5\" weekdays at 18:00, or @hourly / @daily / @weekly.")
+            toggler(self.store.run_when_closed)
+                .label("Run while the app is closed too (a systemd user timer runs due tasks with claw and notifies you)")
+                .on_toggle(Message::SetRunWhenClosed),
+            text("claw runs the prompt in a new chat on schedule while this app is open; with the switch above on, a timer runs it while the app is closed (results in the task folder's sessions and ~/.claw/scheduled-tasks.log). The schedule is cron: minute hour day month weekday. Examples: \"0 9 * * *\" every day at 9:00, \"*/30 * * * *\" every 30 minutes, \"0 18 * * 1-5\" weekdays at 18:00, or @hourly / @daily / @weekly.")
                 .size(13)
                 .style(theme::muted),
             row![

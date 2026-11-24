@@ -37,7 +37,7 @@ pub(crate) fn keep_raw_result(tool: &str, input: &str, output: &str) {
     }
 }
 
-fn take_raw_result(tool: &str, input: &str) -> Option<String> {
+pub(crate) fn take_raw_result(tool: &str, input: &str) -> Option<String> {
     RAW_RESULTS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

@@ -59,6 +59,39 @@ impl Hunk {
     }
 }
 
+/// `hunks` as plain unified-diff text for `path` (no colors), at most
+/// `max_lines` diff lines: what the desktop app shows for an edit.
+pub(crate) fn unified_text(path: &str, hunks: &[Hunk], max_lines: usize) -> String {
+    let mut out = format!("--- a/{path}\n+++ b/{path}\n");
+    let mut shown = 0;
+    for hunk in hunks {
+        if shown >= max_lines {
+            out.push_str("… (diff cut for display)\n");
+            break;
+        }
+        let old = hunk
+            .lines
+            .iter()
+            .filter(|line| !line.starts_with('+'))
+            .count();
+        let new = hunk
+            .lines
+            .iter()
+            .filter(|line| !line.starts_with('-'))
+            .count();
+        out.push_str(&format!(
+            "@@ -{},{old} +{},{new} @@\n",
+            hunk.old_start, hunk.new_start
+        ));
+        for line in hunk.lines.iter().take(max_lines - shown) {
+            out.push_str(line);
+            out.push('\n');
+            shown += 1;
+        }
+    }
+    out
+}
+
 /// Lines added and removed in `hunks`.
 pub(crate) fn line_counts(hunks: &[Hunk]) -> (usize, usize) {
     hunks
