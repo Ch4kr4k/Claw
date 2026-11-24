@@ -31,6 +31,7 @@ the model did.
 | `check/` | hidden tests, copied to `.eval_check/` only after claw finishes |
 | `solution/` | a reference solution laid over the workspace by `--self-test` |
 | `solution.sh` | optional, run in the scratch dir after `solution/` (a solution that moves or deletes files) |
+| `session.jsonl` | optional: an earlier conversation in claw's session format (`{{WORKSPACE}}` becomes the scratch dir); the run continues it like a resumed session (`CLAW_BACKGROUND_SESSION`) |
 
 ## Sandbox
 

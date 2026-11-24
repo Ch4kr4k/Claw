@@ -12,6 +12,9 @@ Each task is a directory with:
   solution/   a reference solution laid over the workspace (for --self-test)
   solution.sh optional: run in the scratch dir after solution/ (for a
               solution that moves or deletes files)
+  session.jsonl optional: an earlier conversation (claw's session format,
+              `{{WORKSPACE}}` replaced by the scratch dir) that the run
+              continues, as a resumed session does
 
 A task passes when its check exits 0 in the scratch directory.
 
@@ -160,6 +163,18 @@ def run_claw(args, task, work):
     command += ["--output-format", "json", "prompt", task["prompt"]]
     timeout = int(task.get("timeout_secs", args.timeout))
     env = dict(os.environ)
+    env.pop("CLAW_BACKGROUND_SESSION", None)
+    history = task["dir"] / "session.jsonl"
+    if history.is_file():
+        # claw's prompt mode continues the session this names (the
+        # mechanism /background uses).
+        seeded = work / ".claw" / "eval-history.jsonl"
+        seeded.parent.mkdir(parents=True, exist_ok=True)
+        seeded.write_text(
+            history.read_text(encoding="utf-8").replace("{{WORKSPACE}}", str(work)),
+            encoding="utf-8",
+        )
+        env["CLAW_BACKGROUND_SESSION"] = str(seeded)
     # Only the harness asked for: a run without --harness has none, even
     # when the shell running this script set one.
     env.pop("CLAW_HARNESS_DIR", None)

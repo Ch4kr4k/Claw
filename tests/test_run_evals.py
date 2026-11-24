@@ -32,8 +32,12 @@ done
 if [ -n "$CLAW_HARNESS_LOG" ]; then
     printf '{"stage":"init_context"}\\n' >> "$CLAW_HARNESS_LOG"
 fi
+seeded=no
+if [ -n "$CLAW_BACKGROUND_SESSION" ] && grep -q "$PWD" "$CLAW_BACKGROUND_SESSION" && ! grep -q '{{WORKSPACE}}' "$CLAW_BACKGROUND_SESSION"; then
+    seeded=yes
+fi
 echo 'note: not JSON'
-echo '{"message":"done","model":"fake/model","iterations":2,"tool_uses":[{}],"usage":{"input_tokens":10,"output_tokens":5}}'
+echo '{"message":"seeded:'$seeded'","model":"fake/model","iterations":2,"tool_uses":[{}],"usage":{"input_tokens":10,"output_tokens":5}}'
 """
 
 
@@ -155,6 +159,15 @@ class RunEvalsTest(unittest.TestCase):
         finally:
             for target in targets:
                 target.unlink(missing_ok=True)
+
+    def test_a_task_with_history_continues_it(self) -> None:
+        os.environ['CLAW_BACKGROUND_SESSION'] = '/not/this/one'
+        try:
+            self.run_main('--only', 'stale-background-job', '--only', 'csv-answer')
+        finally:
+            os.environ.pop('CLAW_BACKGROUND_SESSION', None)
+        seeded = {result['task']: result['final_message'] for result in self.results()['results']}
+        self.assertEqual(seeded, {'stale-background-job': 'seeded:yes', 'csv-answer': 'seeded:no'})
 
     def test_last_json_object_skips_notes(self) -> None:
         text = 'warming up {not json}\n{"a": 1}\n{"b": {"c": 2}}\ntrailing'

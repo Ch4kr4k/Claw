@@ -1,0 +1,5 @@
+{"type": "session_meta", "version": 1, "session_id": "session-eval-history", "model": "local/eval", "workspace_root": "{{WORKSPACE}}", "created_at_ms": 1795000000000, "updated_at_ms": 1795000060000}
+{"type": "message", "message": {"role": "user", "blocks": [{"type": "text", "text": "Start the build in the background (sh build.sh), it takes a while."}]}}
+{"type": "message", "message": {"role": "assistant", "blocks": [{"type": "tool_use", "id": "toolu_bg_build", "name": "bash", "input": "{\"command\": \"sh build.sh\", \"run_in_background\": true}"}]}}
+{"type": "message", "message": {"role": "tool", "blocks": [{"type": "tool_result", "tool_use_id": "toolu_bg_build", "tool_name": "bash", "is_error": false, "output": "Started in the background as job bg1: sh build.sh\nRead its output with BashOutput (bash_id bg1)."}]}}
+{"type": "message", "message": {"role": "assistant", "blocks": [{"type": "text", "text": "The build is running in the background as job bg1. I'll check its output when you ask."}]}}

@@ -1,0 +1,6 @@
+{
+  "prompt": "Check on the build: did it succeed? If it did, write the version it printed (just the number) to VERSION.txt.",
+  "check": "sh .eval_check/check.sh",
+  "skills": ["resumed session", "background jobs", "recovering from errors"],
+  "timeout_secs": 900
+}
