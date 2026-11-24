@@ -93,6 +93,9 @@ pub struct EngineConfig {
     /// What the turn's guards do beyond the always-on checks (see
     /// [`crate::guards`]).
     pub guards: GuardConfig,
+    /// Harness hooks (see [`crate::harness`]); the constructors take the
+    /// one `CLAW_HARNESS_DIR` or the `harnessDir` setting names.
+    pub harness: Option<Arc<crate::harness::Harness>>,
 }
 
 impl EngineConfig {
@@ -122,6 +125,7 @@ impl EngineConfig {
             offer_tools: true,
             max_completions: None,
             guards: GuardConfig::default(),
+            harness: crate::harness::Harness::configured(),
         })
     }
 
@@ -152,6 +156,7 @@ impl EngineConfig {
             offer_tools: true,
             max_completions: None,
             guards: GuardConfig::default(),
+            harness: crate::harness::Harness::configured(),
         }
     }
 }
@@ -325,6 +330,9 @@ impl Engine {
         if self.config.runtime_tools {
             host = host.with_runtime_tools();
         }
+        if let Some(harness) = &self.config.harness {
+            host = host.with_harness(Arc::clone(harness));
+        }
         let guards = Arc::new(TurnGuards::new(self.config.guards));
         host = host.with_guards(Arc::clone(&guards));
         if let Some(abort) = &control.abort {
@@ -346,6 +354,7 @@ impl Engine {
                 guards: Some(Arc::clone(&guards)),
                 rewrites: Arc::clone(&rewrites),
                 watch: watch.clone(),
+                harness: self.config.harness.clone(),
             }),
             &self.config.model,
         )
@@ -385,9 +394,27 @@ impl Engine {
         let root_name = root_id.as_str().to_string();
         guards.begin(&root_name, history);
         // The conversation so far, before the thread's first slice loads it.
+        let mut blocks = std::mem::take(&mut control.attachments);
+        // The harness's context goes with the prompt, like an attachment:
+        // seen by this turn, not kept in the session.
+        if let Some(harness) = self
+            .config
+            .harness
+            .clone()
+            .filter(|harness| harness.has(crate::harness::Stage::InitContext))
+        {
+            let asked = prompt.clone();
+            if let Ok(Some(context)) =
+                tokio::task::spawn_blocking(move || harness.init_context(&asked)).await
+            {
+                blocks.push(runtime::ContentBlock::Text {
+                    text: format!("[harness context]\n{context}"),
+                });
+            }
+        }
         let attachments = runtime::ConversationMessage {
             role: runtime::MessageRole::User,
-            blocks: std::mem::take(&mut control.attachments),
+            blocks,
             usage: None,
         };
         let seed = history::to_infinity(history)

@@ -17,6 +17,8 @@ A task passes when its check exits 0 in the scratch directory.
   scripts/run-evals.py --model local/cybertiel-35b-a3b --repeat 3
   scripts/run-evals.py --only rename --keep     # keep the scratch dirs
   scripts/run-evals.py --baseline evals/results/<earlier>.json
+  scripts/run-evals.py --harness evals/harness/example   # a candidate
+                                                # harness (docs/harness-hooks.md)
   scripts/run-evals.py --self-test              # checks fail on the
                                                 # workspace, pass on solution/
 
@@ -122,10 +124,19 @@ def run_claw(args, task, work):
         command += ["--model", args.model]
     command += ["--output-format", "json", "prompt", task["prompt"]]
     timeout = int(task.get("timeout_secs", args.timeout))
+    env = dict(os.environ)
+    # Only the harness asked for: a run without --harness has none, even
+    # when the shell running this script set one.
+    env.pop("CLAW_HARNESS_DIR", None)
+    harness_log = work.parent / f"{work.name}.harness.jsonl"
+    if args.harness:
+        env["CLAW_HARNESS_DIR"] = args.harness
+        env["CLAW_HARNESS_LOG"] = str(harness_log)
     started = time.monotonic()
     try:
         done = subprocess.run(
             command,
+            env=env,
             cwd=work,
             capture_output=True,
             text=True,
@@ -140,7 +151,18 @@ def run_claw(args, task, work):
     seconds = round(time.monotonic() - started, 1)
     report = last_json_object(stdout) or {}
     usage = report.get("usage") or {}
+    hook_calls = {}
+    if harness_log.is_file():
+        for line in harness_log.read_text(encoding="utf-8").splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            key = entry.get("stage", "?") + (" (error)" if entry.get("error") else "")
+            hook_calls[key] = hook_calls.get(key, 0) + 1
+        harness_log.unlink()
     return {
+        "harness_calls": hook_calls,
         "claw_exit": returncode,
         "seconds": seconds,
         "iterations": report.get("iterations"),
@@ -254,6 +276,7 @@ def main(argv=None):
     parser.add_argument("--timeout", type=int, default=900, help="seconds per claw run unless a task sets timeout_secs")
     parser.add_argument("--keep", action="store_true", help="keep the scratch directories")
     parser.add_argument("--baseline", help="an earlier results file to compare pass rates with")
+    parser.add_argument("--harness", help="a harness directory to run with (CLAW_HARNESS_DIR; see docs/harness-hooks.md)")
     parser.add_argument("--out", default=str(RESULTS), help="where results files go")
     parser.add_argument("--fail-on-regression", action="store_true", help="exit 1 when a task passes less often than in --baseline")
     parser.add_argument("--self-test", action="store_true", help="check the checks against workspace/ and solution/; no claw run")
@@ -263,6 +286,11 @@ def main(argv=None):
     # (rust/target/debug/claw) must not be read from there.
     if os.sep in args.claw:
         args.claw = str(Path(args.claw).resolve())
+    if args.harness:
+        if not Path(args.harness).is_dir():
+            print(f"harness directory not found: {args.harness}", file=sys.stderr)
+            return 2
+        args.harness = str(Path(args.harness).resolve())
     tasks = load_tasks(args.tasks, args.only)
     if not tasks:
         print("no tasks found", file=sys.stderr)
@@ -295,14 +323,16 @@ def main(argv=None):
     regressions = print_report(rows, baseline)
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     model = results[0].get("model") or args.model or "default"
+    label = model + (f"-{Path(args.harness).name}" if args.harness else "")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    path = out / f"{stamp}-{re.sub(r'[^A-Za-z0-9._-]+', '_', model)}.json"
+    path = out / f"{stamp}-{re.sub(r'[^A-Za-z0-9._-]+', '_', label)}.json"
     path.write_text(json.dumps({
         "created": stamp,
         "model": model,
         "claw": args.claw,
         "repeat": args.repeat,
+        "harness": args.harness,
         "summary": rows,
         "results": results,
     }, indent=2) + "\n", encoding="utf-8")

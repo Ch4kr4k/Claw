@@ -1517,6 +1517,8 @@ Hooks, MCP servers and plugins are described in [`USAGE.md`](./USAGE.md).
 | `CLAW_API_CONNECT_TIMEOUT` | Seconds to wait for a connection (default 30) |
 | `CLAW_API_REQUEST_TIMEOUT` | Seconds to wait for the next piece of a reply before giving up (default 300; 1800 for local servers such as Ollama). Long replies that keep streaming are never cut off |
 | `CLAW_STALL_TIMEOUT_SECS` | Seconds a model may take to send the first piece of a reply before it is asked again (default 60; 900 for `local/` models); a second silence in a row ends the reply. `0` turns it off |
+| `CLAW_HARNESS_DIR` | A harness directory: executables `init_context`, `hint`, `check_action`, `recover` that add context, hints and notes to a turn and allow, deny or rewrite tool calls (see [`docs/harness-hooks.md`](docs/harness-hooks.md)). The `harnessDir` user setting does the same for every session |
+| `CLAW_HARNESS_LOG` / `CLAW_HARNESS_TIMEOUT_MS` | A JSON-lines log of every harness hook call; how long a hook may take (default 10000 ms) |
 | `CLAW_REASONING_REPLAY_MAX_CHARS` | How much of each earlier step's thinking (its end) goes back to a `local/` model within a turn; default 4000, `0` for all of it. Hosted models always get all of it |
 | `CLAW_THINKING_BUDGET` | Most tokens a `local/` model may think per reply (llama-server's `thinking_budget_tokens`); default half the reply budget, never more than the reply budget minus 1024; `-1` sends none |
 | `WGPU_POWER_PREF` | Which GPU the desktop app draws on: `low` (its default, a laptop's integrated GPU, leaving the discrete GPU's memory to a local model) or `high`. `ICED_BACKEND=tiny-skia` draws on the CPU instead |

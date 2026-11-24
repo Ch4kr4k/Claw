@@ -423,6 +423,15 @@ instead of ending the turn silently.
 
 ## Context-window recovery
 
+**Harness hooks** (`claw_engine::harness`, `docs/harness-hooks.md`): when
+`CLAW_HARNESS_DIR` (or the user setting `harnessDir`) names a directory, its
+executables run at four points of every engine turn: `init_context` (engine,
+added like an attachment), `hint` (`ClawPrompt::invoke_model`, added to the
+one request), `check_action` and `recover` (`ToolHost::run`, around the
+permission check and after the turn guards). JSON in and out; a failing
+hook is skipped. `EngineConfig`'s constructors pick the harness up, so
+sub-agents use it too.
+
 `claw_engine::provider::error_class` maps a context-overflow error
 (`ApiError::is_context_window_failure`: `context_window`,
 `exceed_context_size`, llama.cpp's "Context size has been exceeded") to

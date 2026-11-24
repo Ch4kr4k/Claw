@@ -95,6 +95,9 @@ pub struct ToolHost {
     abort: Option<runtime::HookAbortSignal>,
     /// Sees each hook command start and end (`[hook …]` lines).
     hook_progress: Option<HookProgress>,
+    /// The harness's `check_action` and `recover` hooks (see
+    /// [`crate::harness`]).
+    harness: Option<Arc<crate::harness::Harness>>,
 }
 
 /// See [`ToolHost::with_hook_progress`].
@@ -123,7 +126,16 @@ impl ToolHost {
             guards: None,
             abort: None,
             hook_progress: None,
+            harness: None,
         }
+    }
+
+    /// Runs the harness's `check_action` before each call is authorized and
+    /// its `recover` after each result.
+    #[must_use]
+    pub fn with_harness(mut self, harness: Arc<crate::harness::Harness>) -> Self {
+        self.harness = Some(harness);
+        self
     }
 
     /// Shows each hook command as it starts and ends to `progress`.
@@ -213,7 +225,31 @@ impl ToolHost {
             .as_ref()
             .and_then(HookRunResult::updated_input)
             .map_or_else(|| input_text.clone(), ToOwned::to_owned);
+        // The harness sees the call before it is authorized, so a rewritten
+        // call is checked like any other.
+        let mut harness_refusal = None;
+        let effective_input = match (&self.harness, pre.as_ref().and_then(hook_stop)) {
+            (Some(harness), None) => {
+                let value =
+                    serde_json::from_str(&effective_input).unwrap_or_else(|_| input.clone());
+                match harness.check_action(thread, name, &value) {
+                    crate::harness::Decision::Allow => effective_input,
+                    crate::harness::Decision::Deny(reason) => {
+                        harness_refusal = Some(reason);
+                        effective_input
+                    }
+                    crate::harness::Decision::Rewrite(rewritten) => rewritten.to_string(),
+                }
+            }
+            _ => effective_input,
+        };
         let outcome = match pre.as_ref().and_then(hook_stop) {
+            _ if harness_refusal.is_some() => PermissionOutcome::Deny {
+                reason: format!(
+                    "the harness refused this call: {}",
+                    harness_refusal.take().unwrap_or_default()
+                ),
+            },
             Some(verb) => PermissionOutcome::Deny {
                 reason: hook_message(
                     pre.as_ref().expect("bug: hook stop without a hook result"),
@@ -285,6 +321,13 @@ impl ToolHost {
         }
         if let (true, Some(guards)) = (ran, &self.guards) {
             guards.after_call(thread, name, &effective_input, &mut output, is_error);
+        }
+        if let Some(harness) = &self.harness {
+            let value = serde_json::from_str(&effective_input).unwrap_or_else(|_| input.clone());
+            if let Some(note) = harness.recover(thread, name, &value, &output, is_error) {
+                output.push_str("\n\n[harness] ");
+                output.push_str(&note);
+            }
         }
         self.report(ToolActivity::Finished {
             thread: thread.to_string(),

@@ -1,0 +1,12 @@
+#!/usr/bin/env -S python3 -I
+"""hint: after a reply whose calls mostly failed, ask the model to stop and
+rethink instead of retrying the same thing."""
+import json
+import sys
+
+request = json.load(sys.stdin)
+results = request.get("last_results") or []
+failed = sum(1 for result in results if result.get("is_error"))
+if failed >= 2 and failed * 2 >= len(results):
+    print(json.dumps({"hint": f"{failed} of your last {len(results)} calls failed. "
+                      "Re-read the errors and change approach rather than repeating them."}))

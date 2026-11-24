@@ -1,0 +1,21 @@
+#!/usr/bin/env -S python3 -I
+"""init_context: a map of the project, so the model doesn't spend its first
+requests listing files."""
+import json
+import os
+import sys
+
+request = json.load(sys.stdin)
+cwd = request.get("cwd") or "."
+names = []
+for root, dirs, files in os.walk(cwd):
+    dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in ("node_modules", "target", "__pycache__"))
+    for name in sorted(files):
+        names.append(os.path.relpath(os.path.join(root, name), cwd))
+        if len(names) >= 60:
+            break
+    if len(names) >= 60:
+        break
+if names:
+    print(json.dumps({"context": "Files in this project:\n" + "\n".join(names)
+                      + "\nIf there are tests, run them before you finish."}))

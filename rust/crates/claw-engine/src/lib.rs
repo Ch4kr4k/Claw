@@ -17,6 +17,7 @@
 pub mod batch;
 pub mod engine;
 pub mod guards;
+pub mod harness;
 pub mod history;
 pub mod provider;
 pub mod reply;
@@ -29,6 +30,7 @@ pub use engine::{
     ENGINE_PROMPT,
 };
 pub use guards::{GuardConfig, ReplyReport, TurnGuards};
+pub use harness::Harness;
 pub use infinity_agent_core::system::AgentEvent;
 pub use infinity_provider_protocol::ToolDefinition;
 pub use provider::{

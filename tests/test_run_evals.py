@@ -24,6 +24,9 @@ task=$(basename "$PWD" | sed -e 's/^claw-eval-//' -e 's/-[^-]*$//')
 if [ -z "$FAKE_CLAW_LAZY" ] && [ -d "$FAKE_TASKS/$task/solution" ]; then
     cp -R "$FAKE_TASKS/$task/solution/." .
 fi
+if [ -n "$CLAW_HARNESS_LOG" ]; then
+    printf '{"stage":"init_context"}\\n' >> "$CLAW_HARNESS_LOG"
+fi
 echo 'note: not JSON'
 echo '{"message":"done","model":"fake/model","iterations":2,"tool_uses":[{}],"usage":{"input_tokens":10,"output_tokens":5}}'
 """
@@ -85,6 +88,27 @@ class RunEvalsTest(unittest.TestCase):
         )
         self.assertEqual(code, 1)
         self.assertIn('WORSE', output)
+
+    def test_a_harness_is_passed_on_and_its_calls_counted(self) -> None:
+        harness = Path(self.tmp.name) / 'candidate'
+        harness.mkdir()
+        os.environ['CLAW_HARNESS_DIR'] = '/somewhere/else'
+        try:
+            code, _ = self.run_main('--only', 'csv-answer', '--harness', str(harness))
+        finally:
+            os.environ.pop('CLAW_HARNESS_DIR', None)
+        self.assertEqual(code, 0)
+        data = self.results()
+        self.assertEqual(data['harness'], str(harness.resolve()))
+        self.assertEqual(data['results'][0]['harness_calls'], {'init_context': 1})
+
+    def test_without_harness_none_is_inherited(self) -> None:
+        os.environ['CLAW_HARNESS_DIR'] = '/somewhere/else'
+        try:
+            self.run_main('--only', 'csv-answer')
+        finally:
+            os.environ.pop('CLAW_HARNESS_DIR', None)
+        self.assertEqual(self.results()['results'][0]['harness_calls'], {})
 
     def test_last_json_object_skips_notes(self) -> None:
         text = 'warming up {not json}\n{"a": 1}\n{"b": {"c": 2}}\ntrailing'

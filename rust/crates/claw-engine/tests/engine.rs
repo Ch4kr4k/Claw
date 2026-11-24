@@ -154,6 +154,7 @@ fn config_with_images(
         offer_tools: true,
         max_completions: None,
         guards: claw_engine::GuardConfig::default(),
+        harness: None,
     };
     (config, requests)
 }
@@ -975,4 +976,88 @@ fn a_turn_that_fits_reports_no_overflow() {
         .run_turn_blocking(&[], "a prompt", TurnControl::default(), |_| {})
         .expect("engine run");
     assert!(!outcome.context_overflow);
+}
+
+/// Every user text and tool result of the request, joined.
+fn all_user_text(request: &CompletionRequest) -> String {
+    request
+        .chat_history
+        .iter()
+        .filter_map(|message| match message {
+            Message::User { content } => Some(content),
+            Message::Assistant { .. } => None,
+        })
+        .flatten()
+        .map(|item| match item {
+            UserContent::Text(text) => text.text.clone(),
+            UserContent::ToolResult(result) => result
+                .content
+                .iter()
+                .filter_map(|part| match part {
+                    ToolResultContent::Text(text) => Some(text.text.clone()),
+                    ToolResultContent::Image(_) => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            UserContent::Image(_) => String::new(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn harness_hook(dir: &std::path::Path, stage: &str, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(stage);
+    std::fs::write(&path, format!("#!/bin/sh\ncat >/dev/null\n{script}\n")).expect("write hook");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod hook");
+}
+
+#[test]
+fn a_harness_steers_the_turn_at_all_four_stages() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    harness_hook(
+        dir.path(),
+        "init_context",
+        r#"echo '{"context":"CTX-MARK"}'"#,
+    );
+    harness_hook(dir.path(), "hint", r#"echo '{"hint":"HINT-MARK"}'"#);
+    harness_hook(
+        dir.path(),
+        "check_action",
+        r#"echo '{"decision":"deny","reason":"DENY-MARK"}'"#,
+    );
+    harness_hook(dir.path(), "recover", r#"echo '{"note":"RECOVER-MARK"}'"#);
+    let (mut config, requests) = config(PermissionMode::DangerFullAccess, |request| {
+        if all_user_text(request).contains("DENY-MARK") {
+            text("done")
+        } else {
+            call("bash", json!({"command": "echo should-not-run"}))
+        }
+    });
+    config.harness = Some(Arc::new(claw_engine::Harness::new(
+        dir.path().to_path_buf(),
+        Duration::from_secs(10),
+        None,
+    )));
+    let outcome = Engine::new(config)
+        .run_turn_blocking(&[], "do the task", TurnControl::default(), |_| {})
+        .expect("engine run");
+    assert_eq!(outcome.summary.final_text, "done");
+    let requests = requests.lock().expect("requests lock").clone();
+    let first = all_user_text(&requests[0]);
+    assert!(first.contains("[harness context]\nCTX-MARK"), "{first}");
+    assert!(first.contains("[harness hint] HINT-MARK"), "{first}");
+    let second = last_input(&requests[1]);
+    assert!(
+        second.contains("the harness refused this call: DENY-MARK"),
+        "{second}"
+    );
+    assert!(second.contains("[harness] RECOVER-MARK"), "{second}");
+    assert!(!second.contains("should-not-run\n"), "the call did not run");
+    // Neither the context nor the hints are kept in the session.
+    let kept = format!("{:?}", outcome.messages);
+    assert!(
+        !kept.contains("CTX-MARK") && !kept.contains("HINT-MARK"),
+        "{kept}"
+    );
 }

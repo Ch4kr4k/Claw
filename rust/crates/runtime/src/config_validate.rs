@@ -273,6 +273,10 @@ const TOP_LEVEL_FIELDS: &[FieldSpec] = &[
         expected: FieldType::String,
     },
     FieldSpec {
+        name: "harnessDir",
+        expected: FieldType::String,
+    },
+    FieldSpec {
         name: "statusLine",
         expected: FieldType::Object,
     },

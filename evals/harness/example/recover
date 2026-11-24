@@ -1,0 +1,11 @@
+#!/usr/bin/env -S python3 -I
+"""recover: after a failing test run, point the model at the assertion."""
+import json
+import re
+import sys
+
+request = json.load(sys.stdin)
+output = request.get("output") or ""
+if request.get("tool") == "bash" and re.search(r"(FAILED|AssertionError|Traceback|\bFAIL\b)", output):
+    print(json.dumps({"note": "A check failed. Read the failing assertion and the code it exercises "
+                      "before editing, then rerun the same command."}))

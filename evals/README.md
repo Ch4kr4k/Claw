@@ -10,6 +10,7 @@ starts from.
 scripts/run-evals.py --self-test                       # the checks are sound
 scripts/run-evals.py --model local/cybertiel-35b-a3b   # run every task
 scripts/run-evals.py --repeat 3 --only rename          # flaky? run it more
+scripts/run-evals.py --harness evals/harness/example   # a candidate harness
 scripts/run-evals.py --claw rust/target/release/claw \
     --baseline evals/results/<before>.json --fail-on-regression
 ```

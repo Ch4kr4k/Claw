@@ -1,0 +1,18 @@
+#!/usr/bin/env -S python3 -I
+"""check_action: veto commands a coding task never needs (pushing, history
+rewrites), and widen a grep that forgot its path to the project."""
+import json
+import re
+import sys
+
+request = json.load(sys.stdin)
+tool = request.get("tool", "")
+args = request.get("input") or {}
+if tool == "bash":
+    command = args.get("command", "")
+    if re.search(r"\bgit\s+(push|reset\s+--hard|rebase|filter-branch)\b", command):
+        print(json.dumps({"decision": "deny",
+                          "reason": "this task never needs pushing or rewriting git history"}))
+        sys.exit(0)
+if tool == "grep_search" and not args.get("path"):
+    print(json.dumps({"decision": "rewrite", "input": {**args, "path": "."}}))

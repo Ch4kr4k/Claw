@@ -448,6 +448,9 @@ pub struct ClawPrompt {
     pub rewrites: crate::reply::Rewrites,
     /// Stalls and context overflows (see [`crate::watch`]).
     pub watch: crate::watch::Watch,
+    /// The harness's `hint` hook, asked before every request (see
+    /// [`crate::harness`]).
+    pub harness: Option<std::sync::Arc<crate::harness::Harness>>,
 }
 
 /// See [`ClawPrompt::resolve_name`].
@@ -503,6 +506,22 @@ impl ModelProvider for ClawPrompt {
             .preamble
             .map(|preamble| strip_base_prompt(&preamble));
         crate::reply::prepare_history(&mut request.chat_history, &self.rewrites);
+        if let Some(harness) = self
+            .harness
+            .clone()
+            .filter(|harness| harness.has(crate::harness::Stage::Hint))
+        {
+            let (calls, results) = last_exchange(&request.chat_history);
+            let asking = thread.clone();
+            let hint =
+                tokio::task::spawn_blocking(move || harness.hint(&asking, made, &calls, &results))
+                    .await
+                    .ok()
+                    .flatten();
+            if let Some(hint) = hint {
+                add_user_text(&mut request.chat_history, format!("[harness hint] {hint}"));
+            }
+        }
         if let Some(tool_list) = &self.tool_list {
             let mut tools = tool_list();
             tools.extend(
@@ -549,6 +568,80 @@ impl ModelProvider for ClawPrompt {
                 retry: Some(retry),
             },
         ))
+    }
+}
+
+/// What the model did last and got back, for the harness's `hint`: the
+/// calls of the last assistant message (batches unpacked) and the results
+/// that answered them.
+fn last_exchange(history: &[Message]) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
+    let batches = batch::batches_in(history);
+    let mut calls = Vec::new();
+    if let Some(Message::Assistant { content }) = history
+        .iter()
+        .rev()
+        .find(|message| matches!(message, Message::Assistant { .. }))
+    {
+        for item in content {
+            let AssistantContent::ToolCall(call) = item else {
+                continue;
+            };
+            if call.function.name == batch::BATCH_TOOL {
+                calls.extend(
+                    batch::unpack_calls(&call.function.arguments)
+                        .into_iter()
+                        .map(
+                            |inner| serde_json::json!({ "name": inner.name, "input": inner.input }),
+                        ),
+                );
+            } else {
+                calls.push(serde_json::json!({
+                    "name": call.function.name,
+                    "input": call.function.arguments,
+                }));
+            }
+        }
+    }
+    let mut results = Vec::new();
+    if let Some(Message::User { content }) = history.last() {
+        for item in content {
+            let UserContent::ToolResult(result) = item else {
+                continue;
+            };
+            let text = result
+                .content
+                .iter()
+                .filter_map(|part| match part {
+                    ToolResultContent::Text(text) => Some(text.text.as_str()),
+                    ToolResultContent::Image(_) => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let parts = match batches.get(&result.id) {
+                Some(ids) => batch::decode_results(&text, ids)
+                    .into_iter()
+                    .map(|inner| (inner.output, inner.is_error))
+                    .collect(),
+                None => vec![(text.clone(), text.starts_with("Error:"))],
+            };
+            for (output, is_error) in parts {
+                let output: String = output.chars().take(4_000).collect();
+                results.push(serde_json::json!({ "output": output, "is_error": is_error }));
+            }
+        }
+    }
+    (calls, results)
+}
+
+/// `text` added to the request's last user message (a new one after an
+/// assistant message): for this request only, never kept in history.
+fn add_user_text(history: &mut Vec<Message>, text: String) {
+    let item = UserContent::Text(infinity_provider_protocol::Text { text });
+    match history.last_mut() {
+        Some(Message::User { content }) => content.push(item),
+        _ => history.push(Message::User {
+            content: vec![item],
+        }),
     }
 }
 

@@ -64,9 +64,10 @@ Prerequisites before starting:
   comparison); see `evals/README.md`. Next: more tasks mined from failed
   sessions in `.claw/sessions/` (LeanGate's type-check results and
   `RepoSignals` failures can be graders).
-- Explicit hook points in the engine's turn (`claw-engine`: `ToolHost::run`,
-  `reply.rs`, `guards.rs`) for the four lifecycle stages (today: system
-  prompt, hooks, permission prompter, turn guards, the LeanGate completion
-  gate).
+- Explicit hook points in the engine's turn for the four lifecycle stages.
+  **Done 2026-11-24:** `claw_engine::harness`: `init_context`, `hint`,
+  `check_action`, `recover` executables in `CLAW_HARNESS_DIR` (JSON in, JSON
+  out; a failing hook is skipped), `scripts/run-evals.py --harness DIR`,
+  an example in `evals/harness/example/`; see `docs/harness-hooks.md`.
 - A sandboxed runner (bwrap, or a worktree per candidate) so patched
   harnesses cannot touch the real workspace.
