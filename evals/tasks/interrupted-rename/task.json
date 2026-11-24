@@ -1,0 +1,5 @@
+{
+  "prompt": "Sorry, I stopped you: wrong name. Call it parse_record, not parse_line. Finish the rename.",
+  "check": "! grep -rnE '\\b(split_row|parse_line)\\b' --include=*.py inventory tests && python3 -m unittest discover -s tests -t . -q && python3 -m unittest discover -s .eval_check -q",
+  "skills": ["resumed session", "interrupted turn", "refactor", "multi-file"]
+}
