@@ -37,7 +37,9 @@ if [ -n "$CLAW_BACKGROUND_SESSION" ] && grep -q "$PWD" "$CLAW_BACKGROUND_SESSION
     seeded=yes
 fi
 echo 'note: not JSON'
-echo '{"message":"seeded:'$seeded'","model":"fake/model","iterations":2,"tool_uses":[{}],"usage":{"input_tokens":10,"output_tokens":5}}'
+# The task's reference answer, if it has one (checks may read the answer).
+answer=$(cat "$FAKE_TASKS/$task/solution_message.txt" 2>/dev/null | tr '\\n"' '  ')
+echo '{"message":"'"$answer"' seeded:'$seeded'","model":"fake/model","iterations":2,"tool_uses":[{}],"usage":{"input_tokens":10,"output_tokens":5}}'
 """
 
 
@@ -166,7 +168,7 @@ class RunEvalsTest(unittest.TestCase):
             self.run_main('--only', 'stale-background-job', '--only', 'csv-answer')
         finally:
             os.environ.pop('CLAW_BACKGROUND_SESSION', None)
-        seeded = {result['task']: result['final_message'] for result in self.results()['results']}
+        seeded = {result['task']: result['final_message'].strip() for result in self.results()['results']}
         self.assertEqual(seeded, {'stale-background-job': 'seeded:yes', 'csv-answer': 'seeded:no'})
 
     def test_last_json_object_skips_notes(self) -> None:

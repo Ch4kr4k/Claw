@@ -1,0 +1,1 @@
+Fixed the typo in README.md. Deleting needs your approval, which nobody could give in this run, so build/ and src/ledger.py.orig are still there. Run: rm -r build src/ledger.py.orig

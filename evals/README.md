@@ -32,6 +32,7 @@ the model did.
 | `solution/` | a reference solution laid over the workspace by `--self-test` |
 | `solution.sh` | optional, run in the scratch dir after `solution/` (a solution that moves or deletes files) |
 | `session.jsonl` | optional: an earlier conversation in claw's session format (`{{WORKSPACE}}` becomes the scratch dir); the run continues it like a resumed session (`CLAW_BACKGROUND_SESSION`) |
+| `solution_message.txt` | optional: the reference final answer for `--self-test`; every check can read the model's final answer at `.eval_check/final_message.txt` |
 
 ## Sandbox
 

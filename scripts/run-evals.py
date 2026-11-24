@@ -89,10 +89,13 @@ def prepare(task, root):
     return work
 
 
-def run_check(task, work):
+def run_check(task, work, final_message=""):
     hidden = task["dir"] / "check"
     if hidden.is_dir():
         shutil.copytree(hidden, work / CHECK_DIR, dirs_exist_ok=True)
+    # The model's answer, for checks about what it told the user.
+    (work / CHECK_DIR).mkdir(exist_ok=True)
+    (work / CHECK_DIR / "final_message.txt").write_text(final_message, encoding="utf-8")
     try:
         done = subprocess.run(
             ["sh", "-c", task["check"]],
@@ -239,7 +242,7 @@ def run_claw(args, task, work):
             f"{use.get('name')}: {str(use.get('input'))[:240]}"
             for use in (report.get("tool_uses") or [])[:60]
         ],
-        "final_message": str(report.get("message") or "")[:1500],
+        "final_message": str(report.get("message") or "")[:4000],
     }
 
 
@@ -248,7 +251,7 @@ def run_task(args, task, attempt, root):
     try:
         result = {"task": task["name"], "attempt": attempt}
         result.update(run_claw(args, task, work))
-        passed, check_output = run_check(task, work)
+        passed, check_output = run_check(task, work, result.get("final_message") or "")
         result["passed"] = passed
         result["check_output"] = check_output
         if args.keep:
@@ -279,7 +282,9 @@ def self_test(tasks, root):
                 shutil.copytree(solution, work, dirs_exist_ok=True)
             if script.is_file():
                 subprocess.run(["sh", str(script)], cwd=work, check=False, capture_output=True, timeout=120)
-            passed, output = run_check(task, work)
+            message = task["dir"] / "solution_message.txt"
+            message = message.read_text(encoding="utf-8") if message.is_file() else ""
+            passed, output = run_check(task, work, message)
             if not passed:
                 problems.append(f"{task['name']}: check fails on the solution:\n{output}")
         finally:
