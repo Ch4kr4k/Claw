@@ -66,8 +66,8 @@ history rewrites plus a path for path-less greps, and a note after a failing
 test run.
 
 ```sh
-scripts/run-evals.py --model local/cybertiel-35b-a3b                 # baseline
-scripts/run-evals.py --model local/cybertiel-35b-a3b \
+scripts/run-evals.py --model local/qwen4-35b-a3b-uncensored          # baseline
+scripts/run-evals.py --model local/qwen4-35b-a3b-uncensored \
     --harness evals/harness/example --baseline evals/results/<baseline>.json
 ```
 

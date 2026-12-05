@@ -13,12 +13,15 @@
 set -euo pipefail
 
 # llama.cpp tree whose build/bin/llama-server runs: the llama-abominated fork
-# (branch async-overlap; overlaps expert uploads with compute, ~+8% prefill;
-# see its ASYNC_PREFETCH.md). GGML_SCHED_PREFETCH=0 turns the prefetch off;
-# keep the weights mmapped (no load-mode = none), pinned memory costs decode
-# speed. Stock build: LLAMA_DIR=$HOME/ws/src/cpp/nn/llama. Models are read
-# from the paths in the preset, not from this tree.
-LLAMA_DIR="${LLAMA_DIR:-$HOME/ws/src/cpp/nn/llama-abominated}"
+# ported to upstream a105b19 for Qwen4 (git worktree of llama-abominated,
+# branch qwen4-port, 2026-12-05; overlaps expert uploads with compute, iqk CPU
+# kernels; see its ASYNC_PREFETCH.md). The pre-port fork in
+# ~/ws/src/cpp/nn/llama-abominated cannot load Qwen4. GGML_SCHED_PREFETCH=0
+# turns the prefetch off; keep the weights mmapped (no load-mode = none),
+# pinned memory costs decode speed, and mmap is what lets Qwen4's 13 GB n-gram
+# table stay on disk. Stock build: LLAMA_DIR=$HOME/ws/src/cpp/nn/llama. Models
+# are read from the paths in the preset, not from this tree.
+LLAMA_DIR="${LLAMA_DIR:-$HOME/ws/src/cpp/nn/llama-abominated-qwen4}"
 PRESET="${LLAMA_MODELS_PRESET:-$HOME/.config/llama-gpu/models.ini}"
 
 # Batches of at least this many tokens run the RAM-resident experts on the GPU,

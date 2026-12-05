@@ -58,7 +58,7 @@ Local servers (llama.cpp, vLLM, LM Studio) are covered in
 
 With the launcher setup, `llama-gpu` runs llama.cpp in router mode: every model
 in `~/.config/llama-gpu/models.ini` (repo copy: `scripts/wrappers/llama-models.ini`)
-is available, and `/model local/<section>` (e.g. `/model local/cybertiel-35b-a3b`,
+is available, and `/model local/<section>` (e.g. `/model local/qwen4-35b-a3b-uncensored`,
 or an alias of your own from `"aliases"` in `~/.claw/settings.json`) switches to
 it mid-session. The server loads the model on the first request and unloads the
 previous one, so the first reply after a switch waits for the load. `/model`
@@ -147,7 +147,7 @@ tools, models and sessions are the same as in the terminal.
 - **Model:** the picker in the header switches models for the rest of the
   chat. It lists the models your local llama.cpp server is serving right now
   (`local/<name>`), your aliases with the model each points to
-  (`coder → local/cybertiel-35b-a3b`; aliases to local models the server no
+  (`coder → local/qwen4-35b-a3b-uncensored`; aliases to local models the server no
   longer has are left out), and `sonnet`/`opus`/`haiku` only when an
   Anthropic key or `claw login` is set up.
 - **Approvals:** commands that need approval show a card with **Allow once**,
@@ -925,7 +925,7 @@ picture to the tool result, so "what does ~/Pictures/bug.png show?" works.
 
 Attach screenshots or photos with `/image path.png` or `/image` (clipboard).
 PNG, JPEG, GIF and WebP are supported; the model must accept images (the
-local `cybertiel-35b-a3b` does, through its `mmproj` vision file).
+local `qwen4-35b-a3b-uncensored` does, through its `mmproj` vision file).
 
 In kitty and Ghostty, images in replies (`![alt](url)`: web URLs, local
 paths, PNG/JPEG/GIF/WebP/SVG) are drawn in the terminal, in the full-screen
@@ -963,7 +963,7 @@ close, move or resize windows, type text, press keys (`ctrl+s`, `Return`,
 `alt+Tab`), click, double-click, drag and scroll, read and set the
 clipboard, and take screenshots. Screenshots go to `$TMPDIR/claw-x11/` and
 are shown to the model, so a vision model (like the local
-`cybertiel-35b-a3b`) can check what happened; only the newest two screenshots
+`qwen4-35b-a3b-uncensored`) can check what happened; only the newest two screenshots
 stay in the conversation. It uses `xdotool`, `wmctrl`, `ffmpeg` and `xclip`,
 which must be installed. Ask for things like "open firefox and search for
 X", "close the calculator window", or "screenshot the terminal and tell me
@@ -1560,7 +1560,7 @@ These settings in `~/.claw/settings.json` keep a session going and let claw
 learn across sessions:
 
 ```json
-"providerFallbacks": { "fallbacks": ["local/cybertiel-35b-a3b"] },
+"providerFallbacks": { "fallbacks": ["local/qwen4-35b-a3b-uncensored"] },
 "auxiliaryModel": "nvidia/nvidia/nemotron-3-super-120b-a12b",
 "learningLoop": true
 ```
@@ -1574,7 +1574,7 @@ learn across sessions:
   falls back to a local model uses the launcher's short tool list. With a
   fallback set, a failing provider is retried twice instead of eight times.
 - **`visionModel`**: a model that reads images, e.g. the local
-  `"local/cybertiel-35b-a3b"` (llama-gpu loads its `mmproj`, as for the desktop's
+  `"local/qwen4-35b-a3b-uncensored"` (llama-gpu loads its `mmproj`, as for the desktop's
   Attach) or `"openrouter/nvidia/nemotron-3.5-super-vl:free"`. When the model in use
   takes no images (screenshots from `Browser` or `X11`, `vision_analyze`),
   claw sends it this model's description of each image (once per image),

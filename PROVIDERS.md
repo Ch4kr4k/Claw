@@ -281,7 +281,7 @@ Inside the REPL, `/model <name>` switches models, and providers, for the rest
 of the session; the history carries over. Under the `claw` wrapper:
 
 ```text
-/model local/cybertiel-35b-a3b   # llama-gpu's default model
+/model local/qwen4-35b-a3b-uncensored   # llama-gpu's default model
 /model sonnet         # Anthropic, needs ANTHROPIC_API_KEY
 /model gpt-4.1        # OpenAI, needs OPENAI_API_KEY
 ```

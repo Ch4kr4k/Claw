@@ -330,7 +330,10 @@ pub(crate) fn reply_budget(model: &str) -> u32 {
 
 /// A local server's thinking controls: a thinking budget (half the reply
 /// budget, `CLAW_THINKING_BUDGET` to change), and thinking off for a request
-/// that follows a reply cut off mid-thought.
+/// that follows a reply cut off mid-thought. Thinking off sets both template
+/// switches: Qwen4's template raises "Conflicting thinking settings" when
+/// `enable_thinking` is false but the server's default `reasoning_effort`
+/// (llama-gpu sets "low") is not "off"; templates without the key ignore it.
 pub(crate) fn local_thinking_extra_body(
     model: &str,
     follows_thinking_cut_off: bool,
@@ -342,7 +345,7 @@ pub(crate) fn local_thinking_extra_body(
     if follows_thinking_cut_off {
         extra_body.insert(
             "chat_template_kwargs".to_string(),
-            serde_json::json!({ "enable_thinking": false }),
+            serde_json::json!({ "enable_thinking": false, "reasoning_effort": "off" }),
         );
         return extra_body;
     }

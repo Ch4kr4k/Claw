@@ -4952,10 +4952,12 @@ fn broken_images_in_a_reply_are_sent_back_to_the_model() {
 
 #[test]
 fn local_models_answer_without_thinking_after_a_thinking_cut_off() {
-    let body = super::local_thinking_extra_body("local/qwen36-35b-a3b", true);
+    let body = super::local_thinking_extra_body("local/qwen4-35b-a3b-uncensored", true);
+    // Both switches: Qwen4's template rejects enable_thinking=false next to a
+    // server-default reasoning_effort other than "off"; older templates ignore it.
     assert_eq!(
         body["chat_template_kwargs"],
-        serde_json::json!({ "enable_thinking": false })
+        serde_json::json!({ "enable_thinking": false, "reasoning_effort": "off" })
     );
     assert!(!body.contains_key("thinking_budget_tokens"));
     assert!(super::local_thinking_extra_body("openrouter/a/b:free", true).is_empty());

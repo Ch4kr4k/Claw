@@ -22,7 +22,7 @@ Everything lands in evals/optimize/<time>/ (git-ignored): each round's
 engineer workspace, frozen candidate, results and verdict, best/ (the
 winning harness) and report.json.
 
-  scripts/optimize-harness.py --model local/cybertiel-35b-a3b --rounds 3 \\
+  scripts/optimize-harness.py --model local/qwen4-35b-a3b-uncensored --rounds 3 \\
       --repeat 2 --holdout csv-answer
 
 Cost: rounds x (one engineer turn + tasks x repeat claw runs); about

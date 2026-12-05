@@ -19,7 +19,7 @@ Each task is a directory with:
 A task passes when its check exits 0 in the scratch directory.
 
   scripts/run-evals.py                          # every task, claw from PATH
-  scripts/run-evals.py --model local/cybertiel-35b-a3b --repeat 3
+  scripts/run-evals.py --model local/qwen4-35b-a3b-uncensored --repeat 3
   scripts/run-evals.py --only rename --keep     # keep the scratch dirs
   scripts/run-evals.py --baseline evals/results/<earlier>.json
   scripts/run-evals.py --harness evals/harness/example   # a candidate
