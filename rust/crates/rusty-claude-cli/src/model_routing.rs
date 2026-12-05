@@ -333,7 +333,7 @@ pub(crate) fn reply_budget(model: &str) -> u32 {
 /// that follows a reply cut off mid-thought. Thinking off sets both template
 /// switches: Qwen4's template raises "Conflicting thinking settings" when
 /// `enable_thinking` is false but the server's default `reasoning_effort`
-/// (llama-gpu sets "low") is not "off"; templates without the key ignore it.
+/// (llama-gpu sets "high") is not "off"; templates without the key ignore it.
 pub(crate) fn local_thinking_extra_body(
     model: &str,
     follows_thinking_cut_off: bool,
