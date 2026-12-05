@@ -292,6 +292,25 @@ names and unloads the previous one (one at a time on the 4 GB GPU). To add a
 local model, add a section to `scripts/wrappers/llama-models.ini`, run
 `scripts/install-wrappers.sh` and `systemctl --user restart llama-gpu`.
 
+The default local model, `qwen4-35b-a3b-uncensored`, is OpenUncensored's
+Qwen4-35B-A3B Uncensored (Qwen4-35B-A3B with its refusals removed), Q4_K_M:
+
+- GGUF files (model, `mmproj` vision file, optional MTP draft head):
+  <https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF>
+- Model card with the method and results (refusals, MMLU, SQuAD 2.0):
+  <https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored>
+- Original model: <https://huggingface.co/Qwen/Qwen4-35B-A3B>
+
+The preset loads a local copy of the Q4_K_M whose hyper-connection matrices
+were requantized from BF16 to Q8_0 (see the comments in `llama-models.ini`).
+It does not refuse requests, so keep claw's sandbox and permission prompts on,
+and check names, citations and links it gives: in a spot check it rejected
+made-up papers, APIs and flags, but invented the authors of a real paper. It
+did not loop in a loop check (2026-12-05): impossible or self-contradicting
+tasks ended with an answer at `reasoning_effort` low and high (high thought up
+to ~2,400 words, about 3 minutes, on a one-line puzzle), and with tools that
+always failed it made 3 to 5 different calls, then said it could not finish.
+
 ## 6b. Start and stop a model server with claw
 
 claw can start a provider's server when it starts and stop it when the last

@@ -61,7 +61,10 @@ in `~/.config/llama-gpu/models.ini` (repo copy: `scripts/wrappers/llama-models.i
 is available, and `/model local/<section>` (e.g. `/model local/qwen4-35b-a3b-uncensored`,
 or an alias of your own from `"aliases"` in `~/.claw/settings.json`) switches to
 it mid-session. The server loads the model on the first request and unloads the
-previous one, so the first reply after a switch waits for the load. `/model`
+previous one, so the first reply after a switch waits for the load. The default
+local model is OpenUncensored's Qwen4-35B-A3B Uncensored
+(<https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF>; details
+in `PROVIDERS.md`). `/model`
 also switches to API models (`/model sonnet`, `/model gpt-4.1`) as long as that
 provider's key is exported; the history carries over. `/model` on its own
 opens a searchable list of every model you can switch to, and the model you
