@@ -468,6 +468,31 @@ pub fn hosted_model_cost(model: &str) -> Option<(f64, f64)> {
     super::catalog::catalog_limit(provider.id, wire_id)?.cost
 }
 
+/// What a model costs, per the models.dev catalog: the price its own provider
+/// asks. `None` when the catalog does not list it there.
+#[must_use]
+pub fn model_price(model: &str) -> Option<runtime::ModelPricing> {
+    use super::catalog::price;
+    if let Some(provider) = hosted_openai_provider_for_model(model) {
+        let id = strip_hosted_prefix(model).unwrap_or(model);
+        // Some of OpenCode's models are only sold through the Go plan.
+        return price(provider.id, id).or_else(|| {
+            (provider.id == "opencode")
+                .then(|| price("opencode-go", id))
+                .flatten()
+        });
+    }
+    let (prefix, id) = model.split_once('/').unwrap_or(("", model));
+    match prefix {
+        "anthropic" | "openai" | "xai" => price(prefix, id),
+        "grok" => price("xai", id),
+        "qwen" | "kimi" => price("alibaba", id),
+        "" if model.starts_with("claude") => price("anthropic", id),
+        "" if model.starts_with("gpt-") => price("openai", id),
+        _ => None,
+    }
+}
+
 /// Whether a hosted model wants the reasoning of the turn's earlier steps
 /// sent back (`reasoning_content`), per the models.dev catalog.
 #[must_use]

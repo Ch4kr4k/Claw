@@ -285,7 +285,11 @@ impl LiveCli {
             }
             SlashCommand::Stats => {
                 let usage = UsageTracker::from_session(self.runtime.session()).cumulative_usage();
-                println!("{}\n\n{}", format_cost_report(usage), step_stats::report());
+                println!(
+                    "{}\n\n{}",
+                    format_cost_report(Some(&self.model), usage),
+                    step_stats::report()
+                );
                 false
             }
             SlashCommand::Exit => false,

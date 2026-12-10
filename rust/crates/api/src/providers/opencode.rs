@@ -456,6 +456,23 @@ pub(crate) async fn on_go(id: &str, api_key: Option<&str>) -> bool {
     }
 }
 
+/// Whether the Go subscription pays for `model` (`opencode/…`), as far as it
+/// is known without asking: from the models last listed, else the catalog.
+#[must_use]
+pub fn plan_pays(model: &str) -> bool {
+    let Some((prefix, id)) = model.split_once('/') else {
+        return false;
+    };
+    if !matches!(prefix, BALANCE | GO) {
+        return false;
+    }
+    let listed = LISTED.lock().unwrap_or_else(PoisonError::into_inner);
+    match listed.as_ref() {
+        Some((_, models)) => models.iter().any(|model| model.go && model.id == id),
+        None => super::catalog::lists_model(GO, id).unwrap_or(false),
+    }
+}
+
 /// The models the workspace can use for writing text: the subscription's,
 /// then those only the balance pays for. Asks as the owner of `api_key`, or
 /// without one as the signed-in account.

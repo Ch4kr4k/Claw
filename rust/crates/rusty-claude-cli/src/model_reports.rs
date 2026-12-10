@@ -302,8 +302,7 @@ pub(crate) fn format_permissions_switch_report(previous: &str, next: &str) -> St
     )
 }
 
-pub(crate) fn format_cost_report(usage: TokenUsage) -> String {
-    let estimated_cost = usage.estimate_cost_usd();
+pub(crate) fn format_cost_report(model: Option<&str>, usage: TokenUsage) -> String {
     format!(
         "Cost
   Input tokens     {}
@@ -317,7 +316,7 @@ pub(crate) fn format_cost_report(usage: TokenUsage) -> String {
         usage.cache_creation_input_tokens,
         usage.cache_read_input_tokens,
         usage.total_tokens(),
-        format_usd(estimated_cost.total_cost_usd()),
+        cost::describe(model, usage),
     )
 }
 

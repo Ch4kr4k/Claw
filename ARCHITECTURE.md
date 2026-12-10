@@ -632,6 +632,7 @@ directory, the only place the sandbox lets the script reach.
 | User settings (theme, provider, …) | `~/.claw/settings.json` (mode 0600) |
 | Account sign-ins (OpenCode) | `~/.claw/credentials.json` (mode 0600). `api/src/providers/opencode.rs` runs the OAuth device flow and reads the token per request; refresh tokens work once, so refreshes hold `credentials.lock` across claw processes |
 | Prompt history | `~/.claw/history.jsonl` |
+| Usage log | `~/.claw/usage.jsonl` (mode 0600): every model call's tokens, written by `usage_log.rs` through `api::set_usage_hook`, which `ProviderClient` calls when a reply ends or is cut short |
 | Auto memory | `~/.claw/projects/<project path, non-alphanumerics → ->/memory/` (`$CLAW_CONFIG_HOME/projects/…` when set), Claude Code's format but claw's own folder (`MEMORY.md` index + one file per memory) |
 | Sessions | `.claw/sessions/` in the workspace (JSONL, resumable with `--resume`) |
 | Checkpoints | Shadow git repo `~/.claw/checkpoints/<hash>.git` whose work tree is the project; the project's own `.git` is never touched. Disabled for `$HOME`, `/`, huge folders, missing git, or `CLAW_SNAPSHOTS=0` |

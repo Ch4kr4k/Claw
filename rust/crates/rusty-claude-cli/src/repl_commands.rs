@@ -320,12 +320,6 @@ impl LiveCli {
         let tracker = UsageTracker::from_session(self.runtime.session());
         let total = tracker.cumulative_usage();
         let last = tracker.current_turn_usage();
-        let pricing = runtime::pricing_for_model(&self.model);
-        let cost = total
-            .estimate_cost_usd_with_pricing(
-                pricing.unwrap_or_else(runtime::ModelPricing::default_sonnet_tier),
-            )
-            .total_cost_usd();
         println!("Usage");
         println!("  Model            {}", self.model);
         println!("  API calls        {}", tracker.turns());
@@ -344,13 +338,8 @@ impl LiveCli {
             last.input_tokens, last.output_tokens
         );
         println!(
-            "  Estimated cost   {}{}",
-            runtime::format_usd(cost),
-            if pricing.is_none() {
-                " (unknown model; priced as Sonnet tier)"
-            } else {
-                ""
-            }
+            "  Estimated cost   {}",
+            crate::cost::describe(Some(&self.model), total)
         );
         let messages = &self.runtime.session().messages;
         let calls = messages

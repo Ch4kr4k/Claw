@@ -3,7 +3,8 @@ use crate::prompt_cache::{PromptCache, PromptCacheRecord, PromptCacheStats};
 use crate::providers::anthropic::{self, AnthropicClient, AuthSource};
 use crate::providers::openai_compat::{self, OpenAiCompatClient, OpenAiCompatConfig};
 use crate::providers::{self, ProviderKind};
-use crate::types::{MessageRequest, MessageResponse, StreamEvent};
+use crate::types::{MessageRequest, MessageResponse, StreamEvent, Usage};
+use runtime::TokenUsage;
 
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
@@ -128,49 +129,97 @@ impl ProviderClient {
         &self,
         request: &MessageRequest,
     ) -> Result<MessageResponse, ApiError> {
-        match self {
+        let response = match self {
             Self::Anthropic(client) => client.send_message(request).await,
             Self::Xai(client) | Self::OpenAi(client) => client.send_message(request).await,
-        }
+        }?;
+        crate::report_usage(&request.model, response.usage.token_usage());
+        Ok(response)
     }
 
     pub async fn stream_message(
         &self,
         request: &MessageRequest,
     ) -> Result<MessageStream, ApiError> {
-        match self {
-            Self::Anthropic(client) => client
-                .stream_message(request)
-                .await
-                .map(MessageStream::Anthropic),
+        let source = match self {
+            Self::Anthropic(client) => client.stream_message(request).await.map(Source::Anthropic),
             Self::Xai(client) | Self::OpenAi(client) => client
                 .stream_message(request)
                 .await
-                .map(MessageStream::OpenAiCompat),
-        }
+                .map(Source::OpenAiCompat),
+        }?;
+        Ok(MessageStream {
+            source,
+            meter: Meter {
+                model: request.model.clone(),
+                usage: TokenUsage::default(),
+            },
+        })
     }
 }
 
 #[derive(Debug)]
-pub enum MessageStream {
+enum Source {
     Anthropic(anthropic::MessageStream),
     OpenAiCompat(openai_compat::MessageStream),
+}
+
+/// A reply as it streams in.
+#[derive(Debug)]
+pub struct MessageStream {
+    source: Source,
+    meter: Meter,
 }
 
 impl MessageStream {
     #[must_use]
     pub fn request_id(&self) -> Option<&str> {
-        match self {
-            Self::Anthropic(stream) => stream.request_id(),
-            Self::OpenAiCompat(stream) => stream.request_id(),
+        match &self.source {
+            Source::Anthropic(stream) => stream.request_id(),
+            Source::OpenAiCompat(stream) => stream.request_id(),
         }
     }
 
     pub async fn next_event(&mut self) -> Result<Option<StreamEvent>, ApiError> {
-        match self {
-            Self::Anthropic(stream) => stream.next_event().await,
-            Self::OpenAiCompat(stream) => stream.next_event().await,
+        let event = match &mut self.source {
+            Source::Anthropic(stream) => stream.next_event().await,
+            Source::OpenAiCompat(stream) => stream.next_event().await,
+        }?;
+        match &event {
+            Some(StreamEvent::MessageStart(start)) => self.meter.read(&start.message.usage),
+            Some(StreamEvent::MessageDelta(delta)) => self.meter.read(&delta.usage),
+            _ => {}
         }
+        Ok(event)
+    }
+}
+
+/// Counts a stream's tokens and reports them when it ends, also when the
+/// reply is cut short.
+#[derive(Debug)]
+struct Meter {
+    model: String,
+    usage: TokenUsage,
+}
+
+impl Meter {
+    /// Each event carries totals so far, some of them only part of the counts.
+    fn read(&mut self, usage: &Usage) {
+        let seen = &mut self.usage;
+        seen.input_tokens = seen.input_tokens.max(usage.input_tokens);
+        seen.output_tokens = seen.output_tokens.max(usage.output_tokens);
+        seen.cache_creation_input_tokens = seen
+            .cache_creation_input_tokens
+            .max(usage.cache_creation_input_tokens);
+        seen.cache_read_input_tokens = seen
+            .cache_read_input_tokens
+            .max(usage.cache_read_input_tokens);
+    }
+}
+
+impl Drop for Meter {
+    fn drop(&mut self) {
+        crate::report_usage(&self.model, self.usage);
     }
 }
 

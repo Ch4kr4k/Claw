@@ -3380,12 +3380,15 @@ fn compact_report_uses_structured_output() {
 
 #[test]
 fn cost_report_uses_sectioned_layout() {
-    let report = format_cost_report(runtime::TokenUsage {
-        input_tokens: 20,
-        output_tokens: 8,
-        cache_creation_input_tokens: 3,
-        cache_read_input_tokens: 1,
-    });
+    let report = format_cost_report(
+        Some("local/x"),
+        runtime::TokenUsage {
+            input_tokens: 20,
+            output_tokens: 8,
+            cache_creation_input_tokens: 3,
+            cache_read_input_tokens: 1,
+        },
+    );
     assert!(report.contains("Cost"));
     assert!(report.contains("Input tokens     20"));
     assert!(report.contains("Output tokens    8"));

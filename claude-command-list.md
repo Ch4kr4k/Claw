@@ -77,7 +77,7 @@ No commands were added; these changed:
 |`/config [key=value ...]`|`key=value` edits for 9 whitelisted keys, saved to `.claw/settings.local.json` and applied live; `/config edit` opens `$VISUAL`/`$EDITOR`; `--help` lists keys. No interactive settings UI.|yes|astra|Pass, with issues. Validates every pair before writing, and writes atomically with mode 0600 (tested). Values cannot contain spaces. If `/config edit` leaves invalid JSON, the error appears only after the file is saved.|
 |`/context [all]`|Report estimated context consumption; Claw prints text metrics, without the upstream grid or `all` option.|yes|opus|—|
 |`/copy [N]`|Copy assistant output; Claw supports the latest response or full transcript, not numbered responses or a block picker.|yes|opus|—|
-|`/cost`|Report cumulative session tokens; Claw has a separate handler, not an alias to the full `/usage` report.|yes|opus|—|
+|`/cost`|Report cumulative session tokens and what they cost at the model's real price; Claw has a separate handler, not an alias to the full `/usage` report.|yes|opus|—|
 |`/dataviz [request]`|Send chart-selection, color, labeling, and accessibility guidance to the model; no bundled palette-validation script.|yes|opus|—|
 |`/debug [description]`|Prompt the model to investigate Claw configuration, transcripts, and provider issues; does not enable runtime debug logging.|yes|opus|—|
 |`/deep-research <question>`|Prompt web research and a cited report; implemented as a normal model turn, without the bundled dynamic workflow engine.|yes|opus|—|

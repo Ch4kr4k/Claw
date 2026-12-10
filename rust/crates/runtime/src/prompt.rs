@@ -1138,6 +1138,8 @@ mod instruction_watch_tests {
 
     #[test]
     fn edited_added_and_removed_instruction_files_are_reported_once() {
+        // The user's own instruction files count too: others move that folder.
+        let _env = crate::test_env_lock();
         let root = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir(root.path().join(".git")).unwrap();
         std::fs::write(root.path().join("AGENTS.md"), "Use tabs.").unwrap();

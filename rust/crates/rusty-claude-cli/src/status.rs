@@ -127,6 +127,22 @@ pub(crate) fn status_json_value(
     let permission_mode_env_var = permission_provenance.and_then(|p| p.env_var);
     let tool_registry = GlobalToolRegistry::builtin();
     let available_tool_names = tool_registry.canonical_allowed_tool_names();
+    let mut usage_report = json!({
+        "messages": usage.message_count,
+        "turns": usage.turns,
+        "latest_input": usage.latest.input_tokens,
+        "latest_output": usage.latest.output_tokens,
+        "latest_cache_creation_input": usage.latest.cache_creation_input_tokens,
+        "latest_cache_read_input": usage.latest.cache_read_input_tokens,
+        "latest_total": usage.latest.total_tokens(),
+        "cumulative_input": usage.cumulative.input_tokens,
+        "cumulative_output": usage.cumulative.output_tokens,
+        "cumulative_cache_creation_input": usage.cumulative.cache_creation_input_tokens,
+        "cumulative_cache_read_input": usage.cumulative.cache_read_input_tokens,
+        "cumulative_total": usage.cumulative.total_tokens(),
+        "estimated_tokens": usage.estimated_tokens,
+    });
+    cost::add_json(&mut usage_report, model, usage.cumulative);
     let tool_aliases = allowed_tool_aliases_json(&tool_registry);
     let output_format_selection = format_selection.cloned().unwrap_or_default();
     // #732: always emit an array (empty when unrestricted) so callers can do
@@ -163,23 +179,7 @@ pub(crate) fn status_json_value(
         "format_raw": output_format_selection.raw,
         "format_overridden": output_format_selection.overridden,
         "binary_provenance": context.binary_provenance.json_value(),
-        "usage": {
-            "messages": usage.message_count,
-            "turns": usage.turns,
-            "latest_input": usage.latest.input_tokens,
-            "latest_output": usage.latest.output_tokens,
-            "latest_cache_creation_input": usage.latest.cache_creation_input_tokens,
-            "latest_cache_read_input": usage.latest.cache_read_input_tokens,
-            "latest_total": usage.latest.total_tokens(),
-            "cumulative_input": usage.cumulative.input_tokens,
-            "cumulative_output": usage.cumulative.output_tokens,
-            "cumulative_cache_creation_input": usage.cumulative.cache_creation_input_tokens,
-            "cumulative_cache_read_input": usage.cumulative.cache_read_input_tokens,
-            "cumulative_total": usage.cumulative.total_tokens(),
-            "estimated_cost_usd": format_usd(usage.cumulative.estimate_cost_usd().total_cost_usd()), "estimated_cost_usd_num": usage.cumulative.estimate_cost_usd().total_cost_usd(),
-            "pricing": "estimated-default",
-            "estimated_tokens": usage.estimated_tokens,
-        },
+        "usage": usage_report,
         "lane_board": {
             "schema": "task_registry_v1",
             "status_json_supported": true,
@@ -433,7 +433,7 @@ pub(crate) fn format_status_report(
             usage.cumulative.cache_creation_input_tokens,
             usage.cumulative.cache_read_input_tokens,
             usage.cumulative.total_tokens(),
-            format_usd(usage.cumulative.estimate_cost_usd().total_cost_usd()),
+            cost::describe(Some(model), usage.cumulative),
         ),
         format!(
             "Workspace

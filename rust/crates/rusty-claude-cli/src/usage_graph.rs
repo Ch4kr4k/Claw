@@ -1,6 +1,7 @@
 //! The graphs under `/usage`: the context of each model call in this
 //! session, and the tokens per day and per model over the last two weeks,
-//! read from the sessions saved in every project.
+//! read from the usage log, and from the sessions saved in every project for
+//! the time before the log began.
 //!
 //! Each part has a fill pattern of its own besides its colour, so the
 //! graphs read the same without colours.
@@ -14,7 +15,9 @@ use chrono::{Days, Local, NaiveDate, TimeZone};
 use runtime::TokenUsage;
 use serde_json::Value;
 
+use crate::cost::Price;
 use crate::render::{current_theme, output_cols, ThemeName};
+use crate::usage_log::{self, Call};
 
 const DAYS: u64 = 14;
 const MODELS: usize = 6;
@@ -72,7 +75,7 @@ pub(crate) fn report(calls: &[TokenUsage]) -> String {
     let today = Local::now().date_naive();
     [
         call_graph(calls, width, color),
-        history_graphs(&saved_usage(today), today, width, color),
+        history_graphs(&recent_calls(), Price::of, today, width, color),
     ]
     .into_iter()
     .flatten()
@@ -163,11 +166,14 @@ const fn rounded(value: u64, top: u64, size: u64) -> u64 {
     (value * size + top / 2) / top
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Tokens summed over many calls.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Tokens {
     /// Input not read from a cache.
     input: u64,
     output: u64,
+    /// Dollars to pay, as far as the prices are known.
+    dollars: f64,
 }
 
 impl Tokens {
@@ -178,19 +184,25 @@ impl Tokens {
     fn add(&mut self, other: Self) {
         self.input += other.input;
         self.output += other.output;
+        self.dollars += other.dollars;
+    }
+
+    fn of(usage: TokenUsage, price: Price) -> Self {
+        Self {
+            input: u64::from(usage.input_tokens) + u64::from(usage.cache_creation_input_tokens),
+            output: u64::from(usage.output_tokens),
+            dollars: price.dollars(usage).unwrap_or(0.0),
+        }
     }
 }
 
-/// Tokens used on a day with a model.
-#[derive(Debug, PartialEq, Eq)]
-struct Entry {
-    day: NaiveDate,
-    model: String,
-    used: Tokens,
+fn day_of(ms: i64) -> Option<NaiveDate> {
+    Some(Local.timestamp_millis_opt(ms).single()?.date_naive())
 }
 
 fn history_graphs(
-    entries: &[Entry],
+    calls: &[Call],
+    price_of: impl Fn(&str) -> Price,
     today: NaiveDate,
     width: usize,
     color: bool,
@@ -200,33 +212,49 @@ fn history_graphs(
         .filter_map(|back| today.checked_sub_days(Days::new(back)))
         .map(|day| (day, Tokens::default()))
         .collect::<BTreeMap<_, _>>();
-    let mut models = BTreeMap::<&str, Tokens>::new();
-    for entry in entries {
-        if let Some(day) = days.get_mut(&entry.day) {
-            day.add(entry.used);
-            models.entry(&entry.model).or_default().add(entry.used);
+    let mut models = BTreeMap::<String, (Price, Tokens)>::new();
+    for call in calls {
+        if let Some(day) = day_of(call.at).and_then(|day| days.get_mut(&day)) {
+            let (price, used) = models
+                .entry(model_name(&call.model))
+                .or_insert_with_key(|model| (price_of(model), Tokens::default()));
+            let tokens = Tokens::of(call.usage, *price);
+            day.add(tokens);
+            used.add(tokens);
         }
     }
     let mut models = models
         .into_iter()
-        .filter(|(_, used)| used.total() > 0)
-        .map(|(model, used)| (model.to_string(), used))
+        .filter(|(_, (_, used))| used.total() > 0)
+        .map(|(model, (price, used))| {
+            let cost = match price {
+                Price::Local => "local".to_string(),
+                Price::Plan(_) => "Go plan".to_string(),
+                Price::Tokens(_) => dollars(used.dollars),
+                Price::Unknown => "price unknown".to_string(),
+            };
+            (model, used, cost)
+        })
         .collect::<Vec<_>>();
     if models.is_empty() {
         return None;
     }
-    models.sort_by_key(|(_, used)| std::cmp::Reverse(used.total()));
+    models.sort_by_key(|(_, used, _)| std::cmp::Reverse(used.total()));
     if models.len() > MODELS {
         let mut rest = Tokens::default();
         let others = models.split_off(MODELS - 1);
-        for (_, used) in &others {
+        for (_, used, _) in &others {
             rest.add(*used);
         }
-        models.push((format!("{} others", others.len()), rest));
+        let cost = paid(rest.dollars);
+        models.push((format!("{} others", others.len()), rest, cost));
     }
     let days = days
         .into_iter()
-        .map(|(day, used)| (day.format("%a %d %b").to_string(), used))
+        .map(|(day, used)| {
+            let cost = paid(used.dollars);
+            (day.format("%a %d %b").to_string(), used, cost)
+        })
         .collect::<Vec<_>>();
     Some(format!(
         "Tokens per day, all projects (without cached input)   {}  {}\n{}\n\nTokens per model, the same {DAYS} days\n{}",
@@ -237,18 +265,27 @@ fn history_graphs(
     ))
 }
 
-/// A horizontal bar per row, with its total after it.
-fn bars(rows: &[(String, Tokens)], width: usize, color: bool) -> String {
+/// A horizontal bar per row, with its total and cost after it.
+fn bars(rows: &[(String, Tokens, String)], width: usize, color: bool) -> String {
     let names = rows
         .iter()
-        .map(|(name, _)| name.chars().count())
+        .map(|(name, _, _)| name.chars().count())
         .max()
         .unwrap_or(0)
         .min(width / 2);
-    let top = rows.iter().map(|(_, used)| used.total()).max().unwrap_or(0);
-    let room = width.saturating_sub(names + 13).max(10) as u64;
+    let top = rows
+        .iter()
+        .map(|(_, used, _)| used.total())
+        .max()
+        .unwrap_or(0);
+    let notes = rows
+        .iter()
+        .map(|(_, _, cost)| cost.chars().count())
+        .max()
+        .unwrap_or(0);
+    let room = width.saturating_sub(names + notes + 13).max(10) as u64;
     rows.iter()
-        .map(|(name, used)| {
+        .map(|(name, used, cost)| {
             let length = cells(used.total(), top, room);
             let output = cells(used.output, top, room).min(length);
             let input = length - output;
@@ -265,12 +302,39 @@ fn bars(rows: &[(String, Tokens)], width: usize, color: bool) -> String {
             );
             let total = match used.total() {
                 0 => "·".to_string(),
-                total => format!(" {}", tokens(total)),
+                total if cost.is_empty() => format!(" {}", tokens(total)),
+                total => format!(" {} · {cost}", tokens(total)),
             };
             format!("  {name:<names$} {bar}{total}")
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn dollars(amount: f64) -> String {
+    if amount > 0.0 && amount < 0.01 {
+        "<$0.01".to_string()
+    } else {
+        format!("${amount:.2}")
+    }
+}
+
+/// The amount where a sum may mix paid and free models: nothing when all were
+/// free.
+fn paid(amount: f64) -> String {
+    if amount > 0.0 {
+        dollars(amount)
+    } else {
+        String::new()
+    }
+}
+
+/// One name per model: the Go plan's models have had two prefixes.
+fn model_name(model: &str) -> String {
+    match model.strip_prefix("opencode-go/") {
+        Some(id) => format!("opencode/{id}"),
+        None => model.to_string(),
+    }
 }
 
 /// `950`, `12.3k`, `142k`, `1.2M`.
@@ -290,21 +354,32 @@ fn tokens(count: u64) -> String {
     }
 }
 
-/// What the saved sessions of every project used in the last [`DAYS`] days.
-fn saved_usage(today: NaiveDate) -> Vec<Entry> {
+/// The calls of the last [`DAYS`] days: the log's, and before it began those
+/// in the saved sessions of every project.
+fn recent_calls() -> Vec<Call> {
+    let mut calls = usage_log::read();
+    let began = calls.first().map_or(i64::MAX, |call| call.at);
     let oldest = SystemTime::now() - Duration::from_secs((DAYS + 1) * 86_400);
-    tools::session_files(None)
+    let reaches_back = oldest
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .is_ok_and(|oldest| i64::try_from(oldest.as_millis()).is_ok_and(|ms| began <= ms));
+    if reaches_back {
+        return calls;
+    }
+    let saved = tools::session_files(None)
         .into_iter()
         .filter(|(_, path)| {
             std::fs::metadata(path)
                 .and_then(|meta| meta.modified())
                 .is_ok_and(|modified| modified >= oldest)
         })
-        .flat_map(|(_, path)| session_usage(&path, today))
-        .collect()
+        .flat_map(|(_, path)| session_calls(&path))
+        .filter(|call| call.at < began);
+    calls.extend(saved);
+    calls
 }
 
-fn session_usage(path: &Path, today: NaiveDate) -> Vec<Entry> {
+fn session_calls(path: &Path) -> Vec<Call> {
     let Ok(file) = std::fs::File::open(path) else {
         return Vec::new();
     };
@@ -312,66 +387,63 @@ fn session_usage(path: &Path, today: NaiveDate) -> Vec<Entry> {
         .lines()
         .map_while(Result::ok)
         .filter_map(|line| serde_json::from_str::<Value>(&line).ok());
-    session_entries(records, today)
+    calls_in(records)
 }
 
-/// The usage in a session's records, by day. Model calls carry no time of
-/// their own: they count for the day of the request they answer, or for the
-/// day the session was last saved when its requests cannot be told apart
-/// (after a compaction). A session names one model, the last it used.
-fn session_entries(records: impl Iterator<Item = Value>, today: NaiveDate) -> Vec<Entry> {
-    let day = |ms: &Value| {
-        let time = Local.timestamp_millis_opt(ms.as_i64()?).single()?;
-        Some(time.date_naive())
-    };
+/// The model calls in a session's records. They carry no time of their own:
+/// they get that of the request they answer, or of when the session was last
+/// saved when its requests cannot be told apart (after a compaction). A
+/// session names one model, the last it used.
+fn calls_in(records: impl Iterator<Item = Value>) -> Vec<Call> {
     let mut model = "unknown model".to_string();
     let mut saved = None;
     let mut asked = Vec::new();
     let mut requests = 0_usize;
-    // Per request, in order; calls before the first one count for it.
-    let mut used = Vec::<Tokens>::new();
+    let mut used = Vec::<(usize, TokenUsage)>::new();
     for record in records {
         match record["type"].as_str() {
             Some("session_meta") => {
-                saved = day(&record["updated_at_ms"]);
+                saved = record["updated_at_ms"].as_i64();
                 if let Some(name) = record["model"].as_str() {
-                    model = match name.strip_prefix("opencode-go/") {
-                        Some(id) => format!("opencode/{id}"),
-                        None => name.to_string(),
-                    };
+                    model = name.to_string();
                 }
             }
-            Some("prompt_history") => asked.extend(day(&record["timestamp_ms"])),
+            Some("prompt_history") => asked.extend(record["timestamp_ms"].as_i64()),
             Some("message") => {
                 let message = &record["message"];
                 if message["role"] == "user" {
                     requests += 1;
                 }
-                let count = |key: &str| message["usage"][key].as_u64().unwrap_or(0);
-                used.resize(requests.max(used.len()).max(1), Tokens::default());
-                if let Some(last) = used.last_mut() {
-                    last.add(Tokens {
-                        input: count("input_tokens") + count("cache_creation_input_tokens"),
-                        output: count("output_tokens"),
-                    });
+                let count = |key: &str| {
+                    let count = message["usage"][key].as_u64().unwrap_or(0);
+                    u32::try_from(count).unwrap_or(u32::MAX)
+                };
+                if message["usage"].is_object() {
+                    used.push((
+                        requests.saturating_sub(1),
+                        TokenUsage {
+                            input_tokens: count("input_tokens"),
+                            output_tokens: count("output_tokens"),
+                            cache_creation_input_tokens: count("cache_creation_input_tokens"),
+                            cache_read_input_tokens: count("cache_read_input_tokens"),
+                        },
+                    ));
                 }
             }
             _ => {}
         }
     }
     let matched = asked.len() == requests;
-    let last = asked.last().copied().max(saved).unwrap_or(today);
+    let last = asked.last().copied().max(saved).unwrap_or(0);
     used.into_iter()
-        .enumerate()
-        .filter(|(_, used)| used.total() > 0)
-        .map(|(index, used)| Entry {
-            day: asked
-                .get(index)
+        .map(|(request, usage)| Call {
+            at: asked
+                .get(request)
                 .copied()
                 .filter(|_| matched)
                 .unwrap_or(last),
             model: model.clone(),
-            used,
+            usage,
         })
         .collect()
 }
@@ -428,52 +500,67 @@ mod tests {
         assert!(graph.lines().all(|line| line.chars().count() <= 70));
     }
 
+    fn noon(day: u32) -> i64 {
+        let noon = date(day).and_hms_opt(12, 0, 0).unwrap();
+        let noon = Local.from_local_datetime(&noon).unwrap();
+        noon.timestamp_millis()
+    }
+
     #[test]
-    fn days_and_models_show_as_bars_with_totals() {
-        let entry = |day, model: &str, input, output| Entry {
-            day: date(day),
+    fn days_and_models_show_as_bars_with_totals_and_costs() {
+        let used = |day, model: &str, input_tokens, output_tokens| Call {
+            at: noon(day),
             model: model.to_string(),
-            used: Tokens { input, output },
+            usage: TokenUsage {
+                input_tokens,
+                output_tokens,
+                cache_creation_input_tokens: 0,
+                cache_read_input_tokens: 7,
+            },
         };
-        let entries = [
-            entry(9, "a/one", 500, 500),
-            entry(10, "a/one", 1500, 0),
-            entry(10, "b/two", 500, 0),
+        let calls = [
+            used(9, "opencode-go/one", 500, 500),
+            used(10, "opencode/one", 1500, 0),
+            used(10, "paid/two", 500, 0),
         ];
-        let graph = history_graphs(&entries, date(10), 40, false).unwrap();
+        let price_of = |model: &str| match model {
+            "paid/two" => Price::Tokens(runtime::ModelPricing {
+                input_cost_per_million: 1000.0,
+                output_cost_per_million: 0.0,
+                cache_creation_cost_per_million: 0.0,
+                cache_read_cost_per_million: 0.0,
+            }),
+            _ => Price::Plan(None),
+        };
+        let graph = history_graphs(&calls, price_of, date(10), 45, false).unwrap();
         let line = |start: &str| {
             let mut lines = graph.lines();
             lines.find(|line| line.trim().starts_with(start)).unwrap()
         };
         assert_eq!(line("Wed 09 Dec"), "  Wed 09 Dec █████▒▒▒▒ 1k");
-        assert_eq!(line("Thu 10 Dec"), "  Thu 10 Dec █████████████████ 2k");
+        assert_eq!(
+            line("Thu 10 Dec"),
+            "  Thu 10 Dec █████████████████ 2k · $0.50"
+        );
         assert_eq!(line("Tue 08 Dec"), "  Tue 08 Dec ·");
-        assert!(line("a/one").ends_with(" 2.5k"));
-        assert!(line("b/two").ends_with(" 500"));
-        assert_eq!(history_graphs(&[], date(10), 40, false), None);
+        assert!(line("opencode/one").ends_with(" 2.5k · Go plan"));
+        assert!(line("paid/two").ends_with(" 500 · $0.50"));
+        assert_eq!(history_graphs(&[], price_of, date(10), 45, false), None);
     }
 
     #[test]
-    fn calls_count_for_the_day_of_their_request() {
-        let ms = |day| {
-            let noon = date(day).and_hms_opt(12, 0, 0).unwrap();
-            let noon = Local.from_local_datetime(&noon).unwrap();
-            noon.timestamp_millis()
-        };
+    fn saved_calls_get_the_time_of_their_request() {
         let user = || json!({"type": "message", "message": {"role": "user"}});
         let reply = || {
             json!({"type": "message", "message": {"role": "assistant",
                 "usage": {"input_tokens": 10, "output_tokens": 1, "cache_read_input_tokens": 99}}})
         };
-        let asked = |day| json!({"type": "prompt_history", "timestamp_ms": ms(day)});
-        let meta = json!({"type": "session_meta", "model": "opencode-go/kimi-k3",
-            "updated_at_ms": ms(9)});
+        let asked = |day| json!({"type": "prompt_history", "timestamp_ms": noon(day)});
+        let meta = json!({"type": "session_meta", "model": "a/b", "updated_at_ms": noon(9)});
         let days = |records: Vec<Value>| {
-            let entries = session_entries(records.into_iter(), date(10));
-            assert!(entries
-                .iter()
-                .all(|entry| entry.model == "opencode/kimi-k3"));
-            let days = entries.iter().map(|entry| (entry.day, entry.used.total()));
+            let calls = calls_in(records.into_iter());
+            assert!(calls.iter().all(|call| call.model == "a/b"));
+            let days = calls.iter().map(|call| day_of(call.at).unwrap());
             days.collect::<Vec<_>>()
         };
         assert_eq!(
@@ -487,12 +574,12 @@ mod tests {
                 user(),
                 reply()
             ]),
-            [(date(7), 22), (date(8), 11)]
+            [date(7), date(7), date(8)]
         );
         // Compacted: the first request is gone.
         assert_eq!(
             days(vec![meta, asked(7), asked(8), reply(), user(), reply()]),
-            [(date(9), 22)]
+            [date(9), date(9)]
         );
     }
 

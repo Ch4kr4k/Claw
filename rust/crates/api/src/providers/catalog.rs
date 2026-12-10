@@ -29,6 +29,8 @@ pub struct CatalogLimit {
     pub context: u32,
     pub output: u32,
     pub cost: Option<(f64, f64)>,
+    /// The same for cached input: reading it, and writing it to the cache.
+    pub cache_cost: (Option<f64>, Option<f64>),
     /// The model expects its reasoning sent back with the turn's earlier
     /// steps (`interleaved` in the catalog, as `reasoning_content`).
     pub replays_reasoning: bool,
@@ -93,6 +95,7 @@ pub fn catalog_limit(provider: &str, model_id: &str) -> Option<CatalogLimit> {
         .filter(|(id, limit)| base(id) == wanted && limit.context > 0)
         .map(|(_, limit)| CatalogLimit {
             cost: None,
+            cache_cost: (None, None),
             ..*limit
         })
         .max_by_key(|limit| limit.output)
@@ -105,6 +108,23 @@ pub fn catalog_limit(provider: &str, model_id: &str) -> Option<CatalogLimit> {
 pub fn lists_model(provider: &str, model_id: &str) -> Option<bool> {
     let catalog = table()?;
     Some(catalog.limits.get(provider)?.contains_key(model_id))
+}
+
+/// What `provider` itself charges for `model_id`. Cached input the catalog
+/// has no price for costs as much as other input. Higher prices for very long
+/// prompts are left out.
+#[must_use]
+pub fn price(provider: &str, model_id: &str) -> Option<runtime::ModelPricing> {
+    let catalog = table()?;
+    let limit = catalog.limits.get(provider)?.get(model_id)?;
+    let (input, output) = limit.cost?;
+    let (cache_read, cache_write) = limit.cache_cost;
+    Some(runtime::ModelPricing {
+        input_cost_per_million: input,
+        output_cost_per_million: output,
+        cache_creation_cost_per_million: cache_write.unwrap_or(input),
+        cache_read_cost_per_million: cache_read.unwrap_or(input),
+    })
 }
 
 /// Whether the catalog lists `model_id` at `provider` itself as free.
@@ -258,6 +278,7 @@ fn parse_catalog(body: &str) -> Option<Catalog> {
                     let cost = model.get("cost").and_then(|cost| {
                         Some((cost.get("input")?.as_f64()?, cost.get("output")?.as_f64()?))
                     });
+                    let cache = |key: &str| model.get("cost")?.get(key)?.as_f64();
                     let replays_reasoning = match model.get("interleaved") {
                         Some(Value::Bool(on)) => *on,
                         Some(Value::Object(spec)) => {
@@ -273,6 +294,7 @@ fn parse_catalog(body: &str) -> Option<Catalog> {
                         context: read("context"),
                         output: read("output"),
                         cost,
+                        cache_cost: (cache("cache_read"), cache("cache_write")),
                         replays_reasoning,
                         images,
                         responses_api: model
@@ -302,7 +324,7 @@ mod tests {
             "nvidia": {"id": "nvidia", "name": "Nvidia", "npm": "@ai-sdk/openai-compatible",
                 "api": "https://integrate.api.nvidia.com/v1", "env": ["NVIDIA_API_KEY"], "models": {
                 "deepseek-ai/deepseek-v4.1-flash": {"limit": {"context": 1000000, "output": 384000},
-                    "cost": {"input": 0.3, "output": 1.2},
+                    "cost": {"input": 0.3, "output": 1.2, "cache_read": 0.03},
                     "modalities": {"input": ["text"], "output": ["text"]}},
                 "vl": {"limit": {"context": 1000, "output": 100},
                     "provider": {"npm": "@ai-sdk/openai"},
@@ -331,6 +353,7 @@ mod tests {
                 context: 1_000_000,
                 output: 384_000,
                 cost: Some((0.3, 1.2)),
+                cache_cost: (Some(0.03), None),
                 replays_reasoning: false,
                 images: Some(false),
                 responses_api: false,

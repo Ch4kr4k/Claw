@@ -152,8 +152,9 @@ pub(crate) fn run_resume_command(
             let usage = UsageTracker::from_session(session).cumulative_usage();
             Ok(ResumeCommandOutcome {
                 session: session.clone(),
-                message: Some(format_cost_report(usage)),
-                json: Some(serde_json::json!({
+                message: Some(format_cost_report(session.model.as_deref(), usage)),
+                json: Some({
+let mut report = serde_json::json!({
                     "kind": "cost",
                     "action": "show",
                     "status": "ok",
@@ -162,9 +163,10 @@ pub(crate) fn run_resume_command(
                     "cache_creation_input_tokens": usage.cache_creation_input_tokens,
                     "cache_read_input_tokens": usage.cache_read_input_tokens,
                     "total_tokens": usage.total_tokens(),
-                    "estimated_cost_usd": format_usd(usage.estimate_cost_usd().total_cost_usd()), "estimated_cost_usd_num": usage.estimate_cost_usd().total_cost_usd(),
-                    "pricing": "estimated-default",
-                })),
+});
+cost::add_json(&mut report, session.model.as_deref(), usage);
+report
+}),
             })
         }
         SlashCommand::Config { section } => {
@@ -354,8 +356,9 @@ pub(crate) fn run_resume_command(
             let usage = UsageTracker::from_session(session).cumulative_usage();
             Ok(ResumeCommandOutcome {
                 session: session.clone(),
-                message: Some(format_cost_report(usage)),
-                json: Some(serde_json::json!({
+                message: Some(format_cost_report(session.model.as_deref(), usage)),
+                json: Some({
+let mut report = serde_json::json!({
                     "kind": "stats",
                     "action": "show",
                     "status": "ok",
@@ -364,9 +367,10 @@ pub(crate) fn run_resume_command(
                     "cache_creation_input_tokens": usage.cache_creation_input_tokens,
                     "cache_read_input_tokens": usage.cache_read_input_tokens,
                     "total_tokens": usage.total_tokens(),
-                    "estimated_cost_usd": format_usd(usage.estimate_cost_usd().total_cost_usd()), "estimated_cost_usd_num": usage.estimate_cost_usd().total_cost_usd(),
-                    "pricing": "estimated-default",
-                })),
+});
+cost::add_json(&mut report, session.model.as_deref(), usage);
+report
+}),
             })
         }
         SlashCommand::History { count } => {

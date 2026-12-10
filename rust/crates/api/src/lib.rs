@@ -28,7 +28,7 @@ pub use providers::anthropic::{AnthropicClient, AnthropicClient as ApiClient, Au
 pub use providers::hosted::{
     all_hosted_providers, hosted_accepts_images, hosted_context_window, hosted_max_output_tokens,
     hosted_model_cost, hosted_openai_provider, hosted_openai_provider_for_model, list_models,
-    HostedOpenAiProvider, HOSTED_OPENAI_PROVIDERS,
+    model_price, HostedOpenAiProvider, HOSTED_OPENAI_PROVIDERS,
 };
 pub use providers::local_window::{
     local_context_window, local_max_output_tokens_for_window, note_local_context_window,
@@ -74,6 +74,24 @@ pub fn set_prompt_progress_hook(hook: fn(u64, u64)) {
 pub(crate) fn report_prompt_progress(done: u64, total: u64) {
     if let Some(hook) = PROMPT_PROGRESS_HOOK.get() {
         hook(done, total);
+    }
+}
+
+/// Called with the model and the tokens of every finished model call, also of
+/// sub-agents and summaries.
+static USAGE_HOOK: std::sync::OnceLock<fn(&str, runtime::TokenUsage)> = std::sync::OnceLock::new();
+
+/// Sets the function that keeps the usage log (once per process).
+pub fn set_usage_hook(hook: fn(&str, runtime::TokenUsage)) {
+    let _ = USAGE_HOOK.set(hook);
+}
+
+pub(crate) fn report_usage(model: &str, usage: runtime::TokenUsage) {
+    if usage.total_tokens() == 0 {
+        return;
+    }
+    if let Some(hook) = USAGE_HOOK.get() {
+        hook(model, usage);
     }
 }
 

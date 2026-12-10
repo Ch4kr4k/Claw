@@ -20,6 +20,7 @@ mod background;
 mod claude_commands;
 mod cli_args;
 mod command_actions;
+mod cost;
 mod desktop_agent;
 mod diff_panel;
 mod diff_view;
@@ -48,6 +49,7 @@ mod setup_wizard;
 mod step_stats;
 mod term_image;
 mod usage_graph;
+mod usage_log;
 
 use std::collections::BTreeSet;
 use std::env;
@@ -402,6 +404,7 @@ fn main() {
         std::process::exit(runtime::askpass::run_helper(&argv[2..]));
     }
     api::set_prompt_progress_hook(show_prompt_progress);
+    usage_log::start();
     // Stops a model server claw started once no claw uses it.
     if argv.get(1).map(String::as_str) == Some(runtime::model_server::WATCH_ARG) {
         let provider = argv.get(2).map_or("local", String::as_str);

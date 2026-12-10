@@ -75,7 +75,7 @@ impl LiveCli {
 
     pub(crate) fn print_cost(&self) {
         let cumulative = self.runtime.usage().cumulative_usage();
-        println!("{}", format_cost_report(cumulative));
+        println!("{}", format_cost_report(Some(&self.model), cumulative));
     }
 
     pub(crate) fn print_config(section: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
