@@ -8,6 +8,10 @@
 - OpenCode is one provider, `opencode/<model>`: models in your Go subscription use it, others your balance. `/model` lists what your workspace can use, including the GPT, Grok, Claude, Gemini and SubQ models; GPT, Grok, Muse and SubQ go through the Responses API.
 - `/usage` draws graphs: context per model call, and tokens per day and per model over the last 14 days.
 - Costs are real: `/usage`, `/cost`, `/stats`, `/status` and the JSON output use the model's list price, and say when a model is local, in your Go plan, or has no known price (`null` in JSON) instead of pricing it as Claude.
+- A usage limit that lasts longer than 30 seconds (an OpenCode Go allowance, for example) is reported at once, or the fallback model takes over; claw used to wait in silence until its stall timer ended the turn.
+- A local model taking over as the fallback gets the time local models get to read their first prompt, not a cloud model's 60 seconds.
+- `claw -p` fails (exit code 1, and an error in JSON) when the model's request failed, instead of printing an empty answer.
+- The start screen no longer says "never asks" when `bashApproval` still asks before destructive commands.
 - Every model call is kept in `~/.claw/usage.jsonl` (token counts only), which the graphs read.
 - Models get their reasoning back between the steps of a turn again (local Qwen, Kimi, GLM, MiniMax, DeepSeek, …): the engine library dropped it, so they planned anew after every tool call. GPT, Grok, Muse and SubQ now get theirs too, as Responses reasoning items.
 - Opening claw in a project with unapproved settings asks about them once instead of printing a warning every time.

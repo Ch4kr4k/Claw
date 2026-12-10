@@ -39,6 +39,8 @@ pub struct ReplyFlags {
     pub cut_off: AtomicBool,
     /// Calls whose streamed input was not valid JSON (repaired or not).
     pub malformed_calls: Mutex<Vec<String>>,
+    /// The fallback model asked instead, and since when.
+    pub fallback: Mutex<Option<(String, tokio::time::Instant)>>,
 }
 
 impl ReplyFlags {

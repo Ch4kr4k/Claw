@@ -1208,6 +1208,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 cli.resume_session(Some(session))?;
             }
             let result = cli.run_turn_with_output(&effective_prompt, output_format, compact);
+            let result = result.and_then(|()| match cli.turn_failure.take() {
+                Some(error) => Err(error.into()),
+                None => Ok(()),
+            });
             background::report_finished(result.is_ok());
             result?;
         }
@@ -2289,14 +2293,24 @@ fn parse_permission_mode_arg(value: &str) -> Result<PermissionMode, String> {
 
 /// Claude Code's name for a permission mode, with what it does:
 /// plan (read-only), auto (the default: asks only before destructive
-/// actions), bypass (never asks).
-fn permission_mode_title(label: &str) -> &'static str {
+/// actions), bypass (never asks, unless `bashApproval` keeps some questions:
+/// `still_asks`).
+fn permission_mode_title(label: &str, still_asks: bool) -> &'static str {
     match label {
         "read-only" => "plan - read-only, tools cannot change anything",
         "workspace-write" => "auto - asks only before destructive actions",
+        "danger-full-access" if still_asks => "bypass - asks only before destructive commands",
         "danger-full-access" => "bypass - never asks",
         _ => "unknown",
     }
+}
+
+/// Whether `permissions.bashApproval` has risky commands ask in every mode.
+fn risky_commands_always_ask() -> bool {
+    env::current_dir()
+        .ok()
+        .and_then(|cwd| ConfigLoader::default_for(&cwd).load().ok())
+        .is_some_and(|config| config.permission_rules().risky_bash_asks_in_every_mode())
 }
 
 fn permission_mode_from_label(mode: &str) -> PermissionMode {
@@ -2751,6 +2765,8 @@ struct LiveCli {
     snapshots: Option<runtime::GitSnapshots>,
     /// Checkpoints are taken only in the interactive REPL.
     checkpoints_enabled: bool,
+    /// Why the last turn ended without an answer, when a request failed.
+    turn_failure: Option<String>,
     /// Prompt of the last request that failed, for `/retry`.
     last_failed_prompt: Option<String>,
     /// Images queued by `/image`, sent with the next successful request.

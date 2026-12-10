@@ -158,7 +158,17 @@ impl LiveCli {
         } else {
             format!("done in {:.1}s{threads}", started.elapsed().as_secs_f64())
         };
-        spinner.finish(&label, TerminalRenderer::new().color_theme(), &mut stdout)?;
+        self.turn_failure.clone_from(&outcome.failed);
+        if outcome.failed.is_some() {
+            // The error itself is above.
+            spinner.fail(
+                "request failed",
+                TerminalRenderer::new().color_theme(),
+                &mut stdout,
+            )?;
+        } else {
+            spinner.finish(&label, TerminalRenderer::new().color_theme(), &mut stdout)?;
+        }
         println!();
         if let Some(event) = compaction {
             println!("{}", auto_compaction_notice(&event));
@@ -254,6 +264,10 @@ impl LiveCli {
         self.pending_attachments.clear();
         let compaction = self.after_engine_turn(input, &outcome);
         self.persist_session()?;
+        // Nothing drawn means nothing said: the caller has to hear of it.
+        if let Some(error) = outcome.failed {
+            return Err(error.into());
+        }
         let mut summary = turn_summary(&outcome);
         summary.auto_compaction = compaction;
         Ok(summary)

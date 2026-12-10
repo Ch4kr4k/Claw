@@ -143,6 +143,15 @@ impl ApiError {
         }
     }
 
+    /// Whether a limit that lifts after `retry_after` is worth waiting for.
+    /// A subscription's limit can last hours: the user has to hear about it
+    /// now, and a fallback model can take over.
+    #[must_use]
+    pub(crate) fn lifts_soon(retry_after: Option<Duration>) -> bool {
+        const LONGEST_WAIT: Duration = Duration::from_secs(30);
+        retry_after.is_none_or(|wait| wait <= LONGEST_WAIT)
+    }
+
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Http(error) => error.is_connect() || error.is_timeout() || error.is_request(),
@@ -480,6 +489,14 @@ fn truncate_body_snippet(body: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{truncate_body_snippet, ApiError};
+
+    #[test]
+    fn only_short_limits_are_waited_for() {
+        let wait = |secs| super::ApiError::lifts_soon(Some(std::time::Duration::from_secs(secs)));
+        assert!(super::ApiError::lifts_soon(None));
+        assert!(wait(5));
+        assert!(!wait(13_000));
+    }
 
     #[test]
     fn json_deserialize_error_includes_provider_model_and_truncated_body_snippet() {

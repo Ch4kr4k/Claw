@@ -38,6 +38,7 @@ impl LiveCli {
             plan_mode_previous: None,
             snapshots: None,
             checkpoints_enabled: false,
+            turn_failure: None,
             last_failed_prompt: None,
             pending_attachments: Vec::new(),
             last_btw: None,
@@ -93,7 +94,7 @@ impl LiveCli {
   Type \x1b[1m/help\x1b[0m for commands · \x1b[1m/status\x1b[0m for live context · \x1b[2m/resume latest\x1b[0m jumps back to the newest session · \x1b[1m/diff\x1b[0m then \x1b[1m/commit\x1b[0m to ship · \x1b[2mTab\x1b[0m for workflow completions · \x1b[2mShift+Enter\x1b[0m for newline\n\
   \x1b[1m!\x1b[0mcmd runs a shell command · \x1b[1m#\x1b[0m note saves to AGENTS.md · \x1b[1m@\x1b[0mpath attaches a file · \x1b[2mShift+Tab\x1b[0m permission mode · \x1b[2mCtrl+R\x1b[0m search history",
             self.model,
-            permission_mode_title(self.permission_mode.as_str()),
+            permission_mode_title(self.permission_mode.as_str(), risky_commands_always_ask()),
             git_branch,
             workspace,
             cwd,

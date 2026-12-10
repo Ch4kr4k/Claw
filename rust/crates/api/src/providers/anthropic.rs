@@ -892,8 +892,8 @@ async fn expect_success(response: reqwest::Response) -> Result<reqwest::Response
     let request_id = request_id_from_headers(&headers);
     let body = response.text().await.unwrap_or_else(|_| String::new());
     let parsed_error = serde_json::from_str::<AnthropicErrorEnvelope>(&body).ok();
-    let retryable = is_retryable_status(status);
     let retry_after = parse_retry_after(&headers, status);
+    let retryable = is_retryable_status(status) && ApiError::lifts_soon(retry_after);
 
     Err(ApiError::Api {
         status,

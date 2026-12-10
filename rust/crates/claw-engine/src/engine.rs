@@ -212,6 +212,8 @@ pub struct TurnOutcome {
     /// and the turn failed for it (Infinity drops the input it could not
     /// send). The caller can compact the session and run the turn again.
     pub context_overflow: bool,
+    /// Why the root thread's last request failed, when the turn ended on it.
+    pub failed: Option<String>,
 }
 
 /// Errors starting or running the engine.
@@ -438,6 +440,7 @@ impl Engine {
         let mut interrupted = false;
         let mut stopped_looping = None;
         let mut context_overflow = false;
+        let mut failed = None;
         let mut root_text = String::new();
         // When every driver has exited, a message one of them sent last (a
         // child's report) may not have restarted its target yet: the run is
@@ -469,6 +472,7 @@ impl Engine {
                 Some(event) = events_rx.recv() => {
                     record(&event, &root_name, &mut root_text, &mut summary);
                     context_overflow |= failed_on_overflow(&event, &watch);
+                    note_failure(&event, &mut failed);
                     on_event(&event);
                     // What the guards want a thread sent once its reply is
                     // done: a continuation of a cut-off reply, a reminder.
@@ -527,6 +531,7 @@ impl Engine {
         while let Ok(event) = events_rx.try_recv() {
             record(&event, &root_name, &mut root_text, &mut summary);
             context_overflow |= failed_on_overflow(&event, &watch);
+            note_failure(&event, &mut failed);
             on_event(&event);
         }
         // Infinity reports one finished completion per slice, and a slice
@@ -568,6 +573,7 @@ impl Engine {
             interrupted,
             stopped_looping,
             context_overflow,
+            failed: failed.filter(|_| !interrupted),
         })
     }
 }
@@ -643,6 +649,31 @@ fn failed_on_overflow(event: &EngineEvent, watch: &crate::watch::Watch) -> bool 
         root: true,
         event: AgentEvent::Info { text },
     } if text.starts_with("Error:") && watch.overflowed(thread))
+}
+
+/// Keeps in `failed` why the root thread's request failed, until it gets
+/// another reply.
+fn note_failure(event: &EngineEvent, failed: &mut Option<String>) {
+    let EngineEvent::Agent {
+        root: true, event, ..
+    } = event
+    else {
+        return;
+    };
+    match event {
+        AgentEvent::Info { text } => {
+            if let Some(error) = text.strip_prefix("Error:") {
+                let error = error.trim();
+                let error = error.strip_prefix("ProviderError: ").unwrap_or(error);
+                // claw's own guards ending a turn are no failed request.
+                if !error.starts_with("stopped:") {
+                    *failed = Some(error.to_string());
+                }
+            }
+        }
+        AgentEvent::TextChunk { .. } | AgentEvent::CompletionStarted => *failed = None,
+        _ => {}
+    }
 }
 
 /// Relays a thread handle's events into the engine's event channel.

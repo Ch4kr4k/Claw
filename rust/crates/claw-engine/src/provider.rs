@@ -380,6 +380,13 @@ impl ClawModelProvider {
                 .max_tokens
                 .min(api::max_tokens_for_model(&attempt.model));
             self.add_extra_body(&mut attempt, follows_cut_off);
+            if let Some(flags) = &flags {
+                *flags
+                    .fallback
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some((attempt.model.clone(), tokio::time::Instant::now()));
+            }
             let error = match self.send(&client, &mut attempt).await {
                 Ok(message_stream) => {
                     return Ok(into_chunk_stream(
@@ -542,20 +549,28 @@ impl ModelProvider for ClawPrompt {
             request: request.clone(),
         };
         self.watch.begin(&thread);
-        let deadline = crate::watch::stall_timeout(model_id)
-            .map(|waited| (tokio::time::Instant::now() + waited, waited));
+        let asked = tokio::time::Instant::now();
         let call = crate::reply::REPLY_FLAGS.scope(
             std::sync::Arc::clone(&flags),
             self.inner.invoke_model(model_id, request),
         );
-        let inner = match deadline {
-            Some((at, waited)) => match tokio::time::timeout_at(at, call).await {
-                Ok(inner) => inner,
-                Err(_) => return Err(self.watch.stalled(waited)),
-            },
-            None => call.await,
+        tokio::pin!(call);
+        let mut deadline = first_chunk_due(model_id, asked, &flags);
+        let inner = loop {
+            let Some((at, waited)) = deadline else {
+                break call.await;
+            };
+            if let Ok(inner) = tokio::time::timeout_at(at, &mut call).await {
+                break inner;
+            }
+            // A fallback may have been asked meanwhile, with time of its own.
+            deadline = first_chunk_due(model_id, asked, &flags);
+            if deadline.is_some_and(|(later, _)| later <= at) {
+                return Err(self.watch.stalled(waited));
+            }
         }
         .inspect_err(|error| self.watch.note_error(&thread, error))?;
+        let deadline = first_chunk_due(model_id, asked, &flags);
         let inner = self.watch.stream(inner, thread.clone(), deadline);
         Ok(crate::reply::reply_stream(
             inner,
@@ -569,6 +584,24 @@ impl ModelProvider for ClawPrompt {
             },
         ))
     }
+}
+
+/// When the model being asked has to have sent something, and how long that
+/// gives it: `model_id` since `asked`, or the fallback asked instead since it
+/// was (a local model may need minutes to read its first prompt).
+fn first_chunk_due(
+    model_id: &str,
+    asked: tokio::time::Instant,
+    flags: &crate::reply::ReplyFlags,
+) -> Option<(tokio::time::Instant, std::time::Duration)> {
+    let fallback = flags
+        .fallback
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (model_id, asked) = fallback
+        .as_ref()
+        .map_or((model_id, asked), |(model, since)| (model.as_str(), *since));
+    crate::watch::stall_timeout(model_id).map(|waited| (asked + waited, waited))
 }
 
 /// What the model did last and got back, for the harness's `hint`: the
@@ -874,7 +907,9 @@ pub fn error_class(error: &ApiError) -> ErrorClass {
         // claw's client has already retried with backoff; retrying again
         // would multiply the wait.
         ApiError::RetriesExhausted { .. } => ErrorClass::Fatal,
-        ApiError::Api { status, .. } if status.as_u16() == 429 || status.as_u16() == 529 => {
+        ApiError::Api { status, .. }
+            if matches!(status.as_u16(), 429 | 529) && error.is_retryable() =>
+        {
             ErrorClass::Throttled
         }
         _ if error.is_retryable() => ErrorClass::Transient,
@@ -1259,6 +1294,18 @@ mod tests {
                 message("assistant", vec![thinking, text("c")]),
             ]
         );
+    }
+
+    #[test]
+    fn a_fallback_gets_its_own_time_to_answer() {
+        let flags = crate::reply::ReplyFlags::default();
+        let asked = tokio::time::Instant::now();
+        let (hosted, _) = first_chunk_due("opencode/kimi-k3", asked, &flags).unwrap();
+        let since = asked + std::time::Duration::from_secs(5);
+        *flags.fallback.lock().unwrap() = Some(("local/qwen".to_string(), since));
+        let (local, waited) = first_chunk_due("opencode/kimi-k3", asked, &flags).unwrap();
+        assert_eq!(local, since + waited);
+        assert!(local > hosted);
     }
 
     #[test]
