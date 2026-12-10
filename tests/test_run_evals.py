@@ -171,6 +171,20 @@ class RunEvalsTest(unittest.TestCase):
         seeded = {result['task']: result['final_message'].strip() for result in self.results()['results']}
         self.assertEqual(seeded, {'stale-background-job': 'seeded:yes', 'csv-answer': 'seeded:no'})
 
+    def test_opencode_events_read_like_a_claw_report(self) -> None:
+        events = [
+            {'type': 'text', 'part': {'text': 'Looking.'}},
+            {'type': 'tool_use', 'part': {'tool': 'read', 'state': {'input': {'path': 'a'}}}},
+            {'type': 'step_finish', 'part': {'tokens': {'input': 10, 'output': 5}}},
+            {'type': 'text', 'part': {'text': 'Done.'}},
+            {'type': 'step_finish', 'part': {'tokens': {'input': 1, 'output': 2}}},
+        ]
+        report = self.runner.read_opencode_events('note\n' + '\n'.join(map(json.dumps, events)))
+        self.assertEqual(report['final_message'], 'Done.')
+        self.assertEqual(report['trace'], ["read: {'path': 'a'}"])
+        self.assertEqual((report['iterations'], report['tool_calls']), (2, 1))
+        self.assertEqual((report['input_tokens'], report['output_tokens']), (11, 7))
+
     def test_last_json_object_skips_notes(self) -> None:
         text = 'warming up {not json}\n{"a": 1}\n{"b": {"c": 2}}\ntrailing'
         self.assertEqual(self.runner.last_json_object(text), {'b': {'c': 2}})

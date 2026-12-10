@@ -11,6 +11,7 @@ scripts/run-evals.py --self-test                       # the checks are sound
 scripts/run-evals.py --model local/qwen4-35b-a3b-uncensored  # run every task
 scripts/run-evals.py --repeat 3 --only rename          # flaky? run it more
 scripts/run-evals.py --harness evals/harness/example   # a candidate harness
+scripts/run-evals.py --agent opencode --model opencode-go/kimi-k3  # OpenCode on the same tasks
 scripts/run-evals.py --claw rust/target/release/claw \
     --baseline evals/results/<before>.json --fail-on-regression
 ```
@@ -19,6 +20,11 @@ Each run writes `evals/results/<time>-<model>.json` (git-ignored): per run
 pass/fail, seconds, model replies, tool calls, tokens, claw's error and the
 check's output. `--keep` keeps the scratch directories for a look at what
 the model did.
+
+`--agent opencode` runs OpenCode instead, confined to the scratch directory
+and its own data, so the two can be compared on one model. The tasks that
+continue a claw session are skipped. Input tokens leave out cached ones for
+both.
 
 ## A task
 

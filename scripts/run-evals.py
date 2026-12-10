@@ -25,6 +25,8 @@ A task passes when its check exits 0 in the scratch directory.
   scripts/run-evals.py --harness evals/harness/example   # a candidate
                                                 # harness (docs/harness-hooks.md),
                                                 # sandboxed (--sandbox auto)
+  scripts/run-evals.py --agent opencode --model opencode-go/kimi-k3
+                                                # the same tasks with OpenCode
   scripts/run-evals.py --self-test              # checks fail on the
                                                 # workspace, pass on solution/
 
@@ -246,11 +248,89 @@ def run_claw(args, task, work):
     }
 
 
+def opencode_command(args, task, work):
+    """OpenCode on the task, answering its own permission questions. It runs
+    with --auto, so bubblewrap keeps it to the scratch directory and its own
+    data (which stays real: its sign-in is renewed there)."""
+    command = [
+        args.opencode, "run", "--standalone", "--auto", "--archived", "--format", "json",
+        "--model", args.model, task["prompt"],
+    ]
+    home = Path.home()
+    own = [
+        home / ".local" / "share" / "opencode",
+        home / ".local" / "state" / "opencode",
+        home / ".cache" / "opencode",
+        home / ".config" / "opencode",
+    ]
+    return sandbox_command(command, work, readable=[], writable=[path for path in own if path.is_dir()])
+
+
+def run_opencode(args, task, work):
+    timeout = int(task.get("timeout_secs", args.timeout))
+    started = time.monotonic()
+    try:
+        done = subprocess.run(
+            opencode_command(args, task, work),
+            cwd=work,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+        )
+        returncode, stdout, stderr = done.returncode, done.stdout, done.stderr
+    except subprocess.TimeoutExpired as error:
+        returncode = None
+        stdout = error.stdout.decode() if isinstance(error.stdout, bytes) else (error.stdout or "")
+        stderr = f"timed out after {timeout}s"
+    seconds = round(time.monotonic() - started, 1)
+    return {
+        "harness_calls": {},
+        "claw_exit": returncode,
+        "seconds": seconds,
+        "model": args.model,
+        "claw_error": None if returncode == 0 else (stderr or stdout).strip()[-1000:],
+        **read_opencode_events(stdout),
+    }
+
+
+def read_opencode_events(stdout):
+    """What `opencode run --format json` (an event per line) did, in the terms
+    of claw's report. Its answer is the text after the last tool call."""
+    steps = tokens_in = tokens_out = 0
+    trace, answer = [], []
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        part = event.get("part") or {}
+        if event.get("type") == "tool_use":
+            trace.append(f"{part.get('tool')}: {str((part.get('state') or {}).get('input'))[:240]}")
+            answer = []
+        elif event.get("type") == "text":
+            answer.append(part.get("text") or "")
+        elif event.get("type") == "step_finish":
+            steps += 1
+            tokens = part.get("tokens") or {}
+            tokens_in += tokens.get("input") or 0
+            tokens_out += (tokens.get("output") or 0)
+    return {
+        "iterations": steps,
+        "tool_calls": len(trace),
+        "input_tokens": tokens_in,
+        "output_tokens": tokens_out,
+        "trace": trace[:60],
+        "final_message": "\n".join(answer)[:4000],
+    }
+
+
 def run_task(args, task, attempt, root):
     work = prepare(task, root)
     try:
         result = {"task": task["name"], "attempt": attempt}
-        result.update(run_claw(args, task, work))
+        run_agent = run_opencode if getattr(args, "agent", "claw") == "opencode" else run_claw
+        result.update(run_agent(args, task, work))
         passed, check_output = run_check(task, work, result.get("final_message") or "")
         result["passed"] = passed
         result["check_output"] = check_output
@@ -347,6 +427,8 @@ def print_report(rows, baseline=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--claw", default=os.environ.get("CLAW_BIN", "claw"), help="claw binary (default: claw on PATH, or $CLAW_BIN)")
+    parser.add_argument("--agent", choices=["claw", "opencode"], default="claw", help="the agent to run (opencode needs --model and bubblewrap)")
+    parser.add_argument("--opencode", default="opencode", help="opencode binary, for --agent opencode")
     parser.add_argument("--model", help="model to run (default: claw's own default)")
     parser.add_argument("--tasks", default=str(TASKS), help="task directory")
     parser.add_argument("--only", action="append", help="run tasks whose name contains this (repeatable)")
@@ -383,6 +465,16 @@ def main(argv=None):
             return 2
         args.harness = str(Path(args.harness).resolve())
     tasks = load_tasks(args.tasks, args.only)
+    if args.agent == "opencode" and not args.self_test:
+        if not args.model or args.harness or shutil.which("bwrap") is None or shutil.which(args.opencode) is None:
+            print("--agent opencode needs --model, opencode and bubblewrap (bwrap), and takes no --harness", file=sys.stderr)
+            return 2
+        args.opencode = shutil.which(args.opencode)
+        # These continue a conversation in claw's session format.
+        skipped = [task["name"] for task in tasks if (task["dir"] / "session.jsonl").is_file()]
+        tasks = [task for task in tasks if task["name"] not in skipped]
+        if skipped:
+            print(f"skipped (claw sessions): {', '.join(skipped)}")
     if not tasks:
         print("no tasks found", file=sys.stderr)
         return 2
@@ -394,7 +486,7 @@ def main(argv=None):
             for problem in problems:
                 print(f"PROBLEM {problem}", file=sys.stderr)
             return 1 if problems else 0
-        if shutil.which(args.claw) is None and not Path(args.claw).is_file():
+        if args.agent == "claw" and shutil.which(args.claw) is None and not Path(args.claw).is_file():
             print(f"claw binary not found: {args.claw}", file=sys.stderr)
             return 2
     finally:
@@ -432,13 +524,15 @@ def write_results(args, results, rows, path=None):
     """Writes a results file (to `path`, or a new one in `args.out`)."""
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     model = results[0].get("model") or args.model or "default"
-    label = model + (f"-{Path(args.harness).name}" if args.harness else "")
+    agent = getattr(args, "agent", "claw")
+    label = ("" if agent == "claw" else f"{agent}-") + model + (f"-{Path(args.harness).name}" if args.harness else "")
     if path is None:
         out = Path(args.out)
         out.mkdir(parents=True, exist_ok=True)
         path = out / f"{stamp}-{re.sub(r'[^A-Za-z0-9._-]+', '_', label)}.json"
     path.write_text(json.dumps({
         "created": stamp,
+        "agent": agent,
         "model": model,
         "claw": args.claw,
         "repeat": args.repeat,
