@@ -673,12 +673,12 @@ pub fn to_message_request(
     MessageRequest {
         model: model_id.to_string(),
         max_tokens,
-        messages: merge_same_role(
+        messages: without_bare_thinking(merge_same_role(
             request
                 .chat_history
                 .into_iter()
                 .filter_map(|message| to_claw_message(message, &batches)),
-        ),
+        )),
         system: request.preamble.filter(|preamble| !preamble.is_empty()),
         tool_choice: tools.as_ref().map(|_| ToolChoice::Auto),
         tools,
@@ -700,6 +700,38 @@ fn merge_same_role(messages: impl Iterator<Item = ClawMessage>) -> Vec<ClawMessa
         }
     }
     merged
+}
+
+/// Stands in for a missing signature inside the engine, which forgets
+/// thinking without one. Models that want their reasoning back between the
+/// steps of a turn (a local Qwen, Kimi, GLM, …) would never get it. Never sent
+/// or saved.
+const UNSIGNED: &str = "claw:unsigned";
+
+/// Whether thinking signed like this only matters to the turn it belongs to:
+/// later turns do not send it, so the session does not keep it.
+pub(crate) fn is_for_this_turn_only(signature: &str) -> bool {
+    signature == UNSIGNED || api::is_responses_signature(signature)
+}
+
+/// Leaves out replies that are nothing but unsigned thinking (one that was
+/// cut off): no provider takes an assistant message without content.
+fn without_bare_thinking(messages: Vec<ClawMessage>) -> Vec<ClawMessage> {
+    let bare = |message: &ClawMessage| {
+        message.content.iter().all(|block| {
+            matches!(
+                block,
+                InputContentBlock::Thinking {
+                    signature: None,
+                    ..
+                }
+            )
+        })
+    };
+    if !messages.iter().any(bare) {
+        return messages;
+    }
+    merge_same_role(messages.into_iter().filter(|message| !bare(message)))
 }
 
 fn to_claw_message(
@@ -808,12 +840,16 @@ fn assistant_block(item: AssistantContent) -> Option<InputContentBlock> {
         }),
         AssistantContent::Reasoning(reasoning) => {
             let thinking = reasoning.first_text().unwrap_or_default().to_string();
-            let signature = reasoning.first_signature().map(ToOwned::to_owned);
-            // Unsigned thinking cannot be replayed to Anthropic, and the
-            // OpenAI-compatible backends drop it anyway.
-            signature.map(|signature| InputContentBlock::Thinking {
+            let signature = reasoning
+                .first_signature()
+                .filter(|signature| *signature != UNSIGNED)
+                .map(ToOwned::to_owned);
+            // Each backend picks what it can send back: Anthropic only its
+            // own signed thinking, local and interleaved models the running
+            // turn's text.
+            (signature.is_some() || !thinking.is_empty()).then_some(InputContentBlock::Thinking {
                 thinking,
-                signature: Some(signature),
+                signature,
             })
         }
     }
@@ -1055,6 +1091,8 @@ impl ChunkFolder {
                 vec![StreamChunk::ToolCall(ToolCall::new(id, name, arguments))]
             }
             Some(OpenBlock::Thinking { text, signature }) => {
+                let signature =
+                    signature.or_else(|| (!text.is_empty()).then(|| UNSIGNED.to_string()));
                 vec![StreamChunk::Reasoning(Reasoning::new_with_signature(
                     text, signature,
                 ))]
@@ -1167,6 +1205,60 @@ mod tests {
 
     fn stop(index: u32) -> StreamEvent {
         StreamEvent::ContentBlockStop(ContentBlockStopEvent { index })
+    }
+
+    /// The engine library forgets thinking without a signature; models that
+    /// want theirs back within the turn need it kept, unsigned as it came.
+    #[test]
+    fn unsigned_thinking_survives_the_turn_but_is_not_saved() {
+        let mut folder = ChunkFolder::default();
+        let block = OutputContentBlock::Thinking {
+            thinking: "plan".into(),
+            signature: None,
+        };
+        let chunks = [start(0, block), stop(0)]
+            .into_iter()
+            .flat_map(|event| folder.push(event))
+            .collect::<Vec<_>>();
+        let reasoning = chunks
+            .into_iter()
+            .find_map(|chunk| match chunk {
+                StreamChunk::Reasoning(reasoning) => Some(reasoning),
+                _ => None,
+            })
+            .expect("a reasoning block");
+        assert!(reasoning.first_signature().is_some());
+        assert!(is_for_this_turn_only(reasoning.first_signature().unwrap()));
+        assert!(is_for_this_turn_only("responses:{}"));
+        assert!(!is_for_this_turn_only("sig"));
+
+        let thinking = assistant_block(AssistantContent::Reasoning(reasoning)).unwrap();
+        assert_eq!(
+            thinking,
+            InputContentBlock::Thinking {
+                thinking: "plan".into(),
+                signature: None
+            }
+        );
+        // A reply that was only thinking is no message.
+        let message = |role: &str, content| ClawMessage {
+            role: role.into(),
+            content,
+        };
+        let text = |text: &str| InputContentBlock::Text { text: text.into() };
+        let sent = without_bare_thinking(vec![
+            message("user", vec![text("a")]),
+            message("assistant", vec![thinking.clone()]),
+            message("user", vec![text("b")]),
+            message("assistant", vec![thinking.clone(), text("c")]),
+        ]);
+        assert_eq!(
+            sent,
+            [
+                message("user", vec![text("a"), text("b")]),
+                message("assistant", vec![thinking, text("c")]),
+            ]
+        );
     }
 
     #[test]

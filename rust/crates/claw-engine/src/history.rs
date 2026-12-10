@@ -166,6 +166,12 @@ pub fn from_infinity(entries: &[InfinityMessage]) -> Vec<ConversationMessage> {
 }
 
 fn thinking_block(reasoning: &Reasoning) -> Option<ContentBlock> {
+    if reasoning
+        .first_signature()
+        .is_some_and(crate::provider::is_for_this_turn_only)
+    {
+        return None;
+    }
     let text = reasoning.content.iter().find_map(|content| match content {
         ReasoningContent::Text { text, .. } => Some(text.clone()),
         ReasoningContent::Summary(summary) => Some(summary.clone()),

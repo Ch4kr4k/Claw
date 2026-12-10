@@ -8,6 +8,66 @@
 
 use serde_json::{json, Map, Value};
 
+/// Where a chat message carries the reasoning items to send along.
+pub(crate) const REASONING_ITEMS: &str = "responses_reasoning";
+const SIGNATURE_PREFIX: &str = "responses:";
+
+/// A reply's reasoning items as a thinking block's signature: the model has
+/// to get them back as they were, or it plans anew after every tool call.
+pub(crate) fn signature(model: &str, items: &[Value]) -> Option<String> {
+    (!items.is_empty()).then(|| {
+        let kept = json!({"model": bare(model), "items": items});
+        format!("{SIGNATURE_PREFIX}{kept}")
+    })
+}
+
+/// Whether a thinking block's signature holds reasoning items of the
+/// Responses API rather than Anthropic's signature.
+#[must_use]
+pub fn is_signature(signature: &str) -> bool {
+    signature.starts_with(SIGNATURE_PREFIX)
+}
+
+/// The reasoning items in `signature`, when `model` wrote them: no other can
+/// read them.
+pub(crate) fn signed_items(signature: &str, model: &str) -> Vec<Value> {
+    let kept = signature
+        .strip_prefix(SIGNATURE_PREFIX)
+        .and_then(|kept| serde_json::from_str::<Value>(kept).ok())
+        .filter(|kept| kept["model"] == bare(model));
+    match kept {
+        Some(mut kept) => match kept["items"].take() {
+            Value::Array(items) => items,
+            _ => Vec::new(),
+        },
+        None => Vec::new(),
+    }
+}
+
+/// The model's name without its provider.
+fn bare(model: &str) -> &str {
+    model.split_once('/').map_or(model, |(_, id)| id)
+}
+
+/// A reasoning item as it is sent back; `None` when the server kept the
+/// reasoning to itself, so there is nothing to send.
+fn replayable(item: &Value) -> Option<Value> {
+    let has_content = item["encrypted_content"].is_string()
+        || item["content"]
+            .as_array()
+            .is_some_and(|parts| !parts.is_empty());
+    has_content.then(|| {
+        let mut item = item.clone();
+        if let Some(fields) = item.as_object_mut() {
+            fields.remove("status");
+            fields
+                .entry("summary")
+                .or_insert_with(|| Value::Array(Vec::new()));
+        }
+        item
+    })
+}
+
 pub(crate) fn endpoint(base_url: &str) -> String {
     let base = base_url.trim_end_matches('/');
     let base = base.strip_suffix("/chat/completions").unwrap_or(base);
@@ -22,6 +82,10 @@ pub(crate) fn request(body: Value) -> Value {
     let mut out = Map::new();
     // Nothing is kept on the server: every request carries the conversation.
     out.insert("store".to_string(), json!(false));
+    out.insert(
+        "include".to_string(),
+        json!(["reasoning.encrypted_content"]),
+    );
     for (key, value) in chat {
         match key.as_str() {
             "messages" => {
@@ -79,7 +143,10 @@ fn input_items(message: &Value) -> Vec<Value> {
             "output": message["content"],
         })];
     }
-    let mut items = Vec::new();
+    let mut items = message[REASONING_ITEMS]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     match &message["content"] {
         Value::String(text) if !text.is_empty() => {
             items.push(json!({"role": role, "content": text}));
@@ -115,10 +182,14 @@ pub(crate) fn completion(response: &Value) -> Value {
     let mut text = String::new();
     let mut reasoning = String::new();
     let mut calls = Vec::new();
+    let mut items = Vec::new();
     for item in response["output"].as_array().into_iter().flatten() {
         match item["type"].as_str() {
             Some("message") => text.push_str(&joined(&item["content"])),
-            Some("reasoning") => reasoning.push_str(&reasoning_text(item)),
+            Some("reasoning") => {
+                reasoning.push_str(&reasoning_text(item));
+                items.extend(replayable(item));
+            }
             Some("function_call") => calls.push(json!({
                 "id": item["call_id"],
                 "function": {"name": item["name"], "arguments": item["arguments"]},
@@ -136,6 +207,7 @@ pub(crate) fn completion(response: &Value) -> Value {
                 "content": text,
                 "reasoning_content": reasoning,
                 "tool_calls": calls,
+                REASONING_ITEMS: items,
             },
         }],
         "usage": usage(response),
@@ -225,11 +297,18 @@ impl Reader {
                             "function": {"arguments": item["arguments"]},
                         }]}))
                     }
-                    "reasoning" if self.reasoned.as_deref() != item["id"].as_str() => {
-                        let text = reasoning_text(item);
-                        (!text.is_empty())
-                            .then(|| delta(json!({"reasoning_content": text})))
-                            .flatten()
+                    "reasoning" => {
+                        let streamed = self.reasoned.as_deref() == item["id"].as_str();
+                        let text = if streamed {
+                            String::new()
+                        } else {
+                            reasoning_text(item)
+                        };
+                        let item = replayable(item);
+                        if text.is_empty() && item.is_none() {
+                            return None;
+                        }
+                        delta(json!({"reasoning_content": text, REASONING_ITEMS: item}))
                     }
                     _ => None,
                 }
@@ -330,7 +409,8 @@ mod tests {
             "messages": [
                 {"role": "system", "content": "Be brief."},
                 {"role": "user", "content": "Look"},
-                {"role": "assistant", "content": "", "tool_calls": [
+                {"role": "assistant", "content": "", REASONING_ITEMS: [{"type": "reasoning"}],
+                 "tool_calls": [
                     {"id": "c1", "type": "function",
                      "function": {"name": "read", "arguments": "{}"}}
                 ]},
@@ -347,6 +427,7 @@ mod tests {
                 "max_output_tokens": 100,
                 "stream": true,
                 "store": false,
+                "include": ["reasoning.encrypted_content"],
                 "reasoning": {"effort": "low", "summary": "auto"},
                 "tool_choice": {"type": "function", "name": "read"},
                 "tools": [{"type": "function", "name": "read", "description": "Read",
@@ -354,6 +435,7 @@ mod tests {
                 "input": [
                     {"role": "system", "content": "Be brief."},
                     {"role": "user", "content": "Look"},
+                    {"type": "reasoning"},
                     {"type": "function_call", "call_id": "c1", "name": "read", "arguments": "{}"},
                     {"type": "function_call_output", "call_id": "c1", "output": "marzipan"},
                     {"role": "user", "content": [
@@ -407,7 +489,8 @@ mod tests {
         assert_eq!(
             deltas,
             [
-                json!({"reasoning_content": "Hm."}),
+                json!({"reasoning_content": "Hm.", REASONING_ITEMS: {"id": "rs", "type": "reasoning",
+                    "summary": [], "content": [{"type": "reasoning_text", "text": "Hm."}]}}),
                 json!({"content": "Reading."}),
                 json!({"tool_calls": [{"index": 0, "id": "call_a", "function": {"name": "read"}}]}),
                 json!({"tool_calls": [{"index": 0, "function": {"arguments": "{}"}}]}),
@@ -460,6 +543,22 @@ mod tests {
         assert_eq!(choice["message"]["reasoning_content"], "Plan");
         assert_eq!(choice["finish_reason"], "stop");
         assert_eq!(completion["usage"]["completion_tokens"], 1);
+    }
+
+    #[test]
+    fn reasoning_goes_back_only_to_the_model_that_wrote_it() {
+        let items = [json!({"id": "rs", "type": "reasoning", "encrypted_content": "x"})];
+        let signed = signature("opencode/gpt-6-luna", &items).unwrap();
+        assert!(is_signature(&signed));
+        assert_eq!(signed_items(&signed, "opencode-go/gpt-6-luna"), items);
+        assert!(signed_items(&signed, "opencode/grok-4.7").is_empty());
+        assert!(signed_items("an Anthropic signature", "opencode/gpt-6-luna").is_empty());
+        assert_eq!(signature("m", &[]), None);
+        // Reasoning the server did not hand out cannot be sent back.
+        assert_eq!(
+            replayable(&json!({"id": "rs", "type": "reasoning", "summary": []})),
+            None
+        );
     }
 
     #[test]

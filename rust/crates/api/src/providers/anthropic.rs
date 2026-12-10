@@ -20,7 +20,10 @@ use super::{
     anthropic_missing_credentials, model_token_limit, resolve_model_alias, Provider, ProviderFuture,
 };
 use crate::sse::SseParser;
-use crate::types::{MessageDeltaEvent, MessageRequest, MessageResponse, StreamEvent, Usage};
+use crate::types::{
+    InputContentBlock, InputMessage, MessageDeltaEvent, MessageRequest, MessageResponse,
+    StreamEvent, Usage,
+};
 
 pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 const REQUEST_ID_HEADER: &str = "request-id";
@@ -1044,9 +1047,24 @@ fn render_standard_messages_body(
 ) -> Result<Value, serde_json::Error> {
     let mut wire_request = request.clone();
     wire_request.model = anthropic_wire_model(&request.model).to_string();
+    keep_own_thinking(&mut wire_request.messages);
     let mut body = request_profile.render_json_body(&wire_request)?;
     strip_unsupported_beta_body_fields(&mut body);
     Ok(body)
+}
+
+/// Leaves out thinking Anthropic did not sign: it refuses the request
+/// otherwise, for example after a switch from another provider's model.
+fn keep_own_thinking(messages: &mut Vec<InputMessage>) {
+    for message in messages.iter_mut() {
+        message.content.retain(|block| match block {
+            InputContentBlock::Thinking { signature, .. } => signature
+                .as_deref()
+                .is_some_and(|signature| !super::responses::is_signature(signature)),
+            _ => true,
+        });
+    }
+    messages.retain(|message| !message.content.is_empty());
 }
 
 /// Remove beta-only body fields that the standard `/v1/messages` and
@@ -1603,6 +1621,24 @@ mod tests {
             body.get("stop_sequences").is_none(),
             "empty stop should not produce stop_sequences"
         );
+    }
+
+    #[test]
+    fn only_thinking_anthropic_signed_is_sent_back() {
+        let thinking = |signature: Option<&str>| crate::types::InputContentBlock::Thinking {
+            thinking: "hm".to_string(),
+            signature: signature.map(str::to_string),
+        };
+        let message = |content| crate::types::InputMessage {
+            role: "assistant".to_string(),
+            content,
+        };
+        let mut messages = vec![
+            message(vec![thinking(Some("sig")), thinking(None)]),
+            message(vec![thinking(Some("responses:{}"))]),
+        ];
+        super::keep_own_thinking(&mut messages);
+        assert_eq!(messages, [message(vec![thinking(Some("sig"))])]);
     }
 
     #[test]

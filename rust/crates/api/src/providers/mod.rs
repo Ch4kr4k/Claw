@@ -14,7 +14,7 @@ pub mod hosted;
 pub mod local_window;
 pub mod openai_compat;
 pub mod opencode;
-mod responses;
+pub mod responses;
 pub mod think_scrubber;
 
 #[allow(dead_code)]

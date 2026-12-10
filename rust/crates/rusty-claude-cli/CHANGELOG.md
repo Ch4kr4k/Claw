@@ -7,6 +7,7 @@
 - `/login` can sign in to an OpenCode Console account in the browser, filters long model lists as you type, and switches to the chosen model at once; `/logout` forgets the account.
 - OpenCode is one provider, `opencode/<model>`: models in your Go subscription use it, others your balance. `/model` lists what your workspace can use, including the GPT, Grok, Claude, Gemini and SubQ models; GPT, Grok, Muse and SubQ go through the Responses API.
 - `/usage` draws graphs: context per model call, and tokens per day and per model over the last 14 days.
+- Models get their reasoning back between the steps of a turn again (local Qwen, Kimi, GLM, MiniMax, DeepSeek, …): the engine library dropped it, so they planned anew after every tool call. GPT, Grok, Muse and SubQ now get theirs too, as Responses reasoning items.
 - Opening claw in a project with unapproved settings asks about them once instead of printing a warning every time.
 - Added editable slash-command settings, permission rules, automatic memory controls, and sandbox toggles.
 - Added MCP server enable/disable and connection refresh commands.

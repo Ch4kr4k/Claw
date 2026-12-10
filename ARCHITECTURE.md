@@ -386,6 +386,13 @@ from the balance. Models the catalog lists with OpenAI's Responses API go there;
 `api/src/providers/responses.rs` translates the chat-completions body and the
 reply's events, so request building and stream reading stay shared.
 
+Reasoning goes back to a model between the steps of the running turn: as text to
+local and interleaved models, as the original reasoning items over the Responses
+API (carried as the thinking block's signature, `responses:{model, items}`), and
+signed to Anthropic, which is never sent anyone else's. The engine library forgets
+thinking without a signature, so `claw-engine/src/provider.rs` marks it
+(`UNSIGNED`) until it is sent; neither mark nor items are saved in the session.
+
 `api/src/http_client.rs` builds every `reqwest` client:
 
 - `CLAW_API_CONNECT_TIMEOUT` (default 30 s) bounds connecting.

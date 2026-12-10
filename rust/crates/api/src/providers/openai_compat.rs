@@ -436,15 +436,17 @@ impl OpenAiCompatClient {
         // Pre-flight check: verify request body size against provider limits
         check_request_body_size_for_base_url(request, self.config(), route.base_url)?;
 
-        let body =
-            build_chat_completion_request_for_base_url(request, self.config(), route.base_url);
         let (endpoint, body) = if route.responses {
+            let body = build_request_body(request, self.config(), route.base_url, true);
             (
                 responses::endpoint(route.base_url),
                 responses::request(body),
             )
         } else {
-            (chat_completions_endpoint(route.base_url), body)
+            (
+                chat_completions_endpoint(route.base_url),
+                build_request_body(request, self.config(), route.base_url, false),
+            )
         };
         let post = self
             .http
@@ -643,6 +645,9 @@ struct StreamState {
     tool_calls: BTreeMap<u32, ToolCallState>,
     thinking_started: bool,
     thinking_finished: bool,
+    /// The Responses API's reasoning items, kept as the thinking block's
+    /// signature.
+    reasoning_items: Vec<Value>,
     /// Moves `<think>` blocks in the reply text to the thinking block.
     scrubber: super::think_scrubber::ThinkScrubber,
 }
@@ -660,6 +665,7 @@ impl StreamState {
             tool_calls: BTreeMap::new(),
             thinking_started: false,
             thinking_finished: false,
+            reasoning_items: Vec::new(),
             scrubber: super::think_scrubber::ThinkScrubber::new(),
         }
     }
@@ -710,6 +716,15 @@ impl StreamState {
                     .filter(|value| !value.is_empty()))
             {
                 self.push_thinking(&mut events, reasoning);
+            }
+            // Items after the first text or call have no place in the block.
+            if let Some(item) = choice
+                .delta
+                .responses_reasoning
+                .filter(|_| !self.text_started && !self.thinking_finished)
+            {
+                self.start_thinking(&mut events);
+                self.reasoning_items.push(item);
             }
 
             if let Some(content) = choice.delta.content.filter(|value| !value.is_empty()) {
@@ -828,7 +843,7 @@ impl StreamState {
         Ok(events)
     }
 
-    fn push_thinking(&mut self, events: &mut Vec<StreamEvent>, thinking: String) {
+    fn start_thinking(&mut self, events: &mut Vec<StreamEvent>) {
         if !self.thinking_started {
             self.thinking_started = true;
             events.push(StreamEvent::ContentBlockStart(ContentBlockStartEvent {
@@ -839,6 +854,10 @@ impl StreamState {
                 },
             }));
         }
+    }
+
+    fn push_thinking(&mut self, events: &mut Vec<StreamEvent>, thinking: String) {
+        self.start_thinking(events);
         events.push(StreamEvent::ContentBlockDelta(ContentBlockDeltaEvent {
             index: 0,
             delta: ContentBlockDelta::ThinkingDelta { thinking },
@@ -877,6 +896,12 @@ impl StreamState {
     fn close_thinking(&mut self, events: &mut Vec<StreamEvent>) {
         if self.thinking_started && !self.thinking_finished {
             self.thinking_finished = true;
+            if let Some(signature) = responses::signature(&self.model, &self.reasoning_items) {
+                events.push(StreamEvent::ContentBlockDelta(ContentBlockDeltaEvent {
+                    index: 0,
+                    delta: ContentBlockDelta::SignatureDelta { signature },
+                }));
+            }
             events.push(StreamEvent::ContentBlockStop(ContentBlockStopEvent {
                 index: 0,
             }));
@@ -991,6 +1016,9 @@ struct ChatMessage {
     reasoning: Option<String>,
     #[serde(default)]
     tool_calls: Vec<ResponseToolCall>,
+    /// From [`responses::completion`].
+    #[serde(default)]
+    responses_reasoning: Vec<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1080,6 +1108,9 @@ struct ChunkDelta {
     thinking: Option<ThinkingDelta>,
     #[serde(default, deserialize_with = "deserialize_null_as_empty_vec")]
     tool_calls: Vec<DeltaToolCall>,
+    /// From [`responses::Reader`].
+    #[serde(default)]
+    responses_reasoning: Option<Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1331,6 +1362,17 @@ fn build_chat_completion_request_for_base_url(
     config: OpenAiCompatConfig,
     base_url: &str,
 ) -> Value {
+    build_request_body(request, config, base_url, false)
+}
+
+/// The chat-completions body; with `reasoning_items`, the running turn's
+/// assistant messages also carry theirs for [`responses::request`].
+fn build_request_body(
+    request: &MessageRequest,
+    config: OpenAiCompatConfig,
+    base_url: &str,
+    reasoning_items: bool,
+) -> Value {
     let mut messages = Vec::new();
     if let Some(system) = request.system.as_ref().filter(|value| !value.is_empty()) {
         messages.push(json!({
@@ -1386,6 +1428,23 @@ fn build_chat_completion_request_for_base_url(
                 if first.get(field).is_none() {
                     first[field] = json!(thinking);
                 }
+            }
+        }
+        if reasoning_items
+            && message.role == "assistant"
+            && turn_start.is_some_and(|start| index > start)
+        {
+            let items = message
+                .content
+                .iter()
+                .filter_map(|block| match block {
+                    InputContentBlock::Thinking { signature, .. } => signature.as_deref(),
+                    _ => None,
+                })
+                .flat_map(|signature| responses::signed_items(signature, &request.model))
+                .collect::<Vec<_>>();
+            if let Some(first) = translated.first_mut().filter(|_| !items.is_empty()) {
+                first[responses::REASONING_ITEMS] = Value::Array(items);
             }
         }
         messages.extend(translated);
@@ -1857,16 +1916,18 @@ fn normalize_response(
         .as_deref()
         .map(super::think_scrubber::split_think_blocks)
         .unwrap_or_default();
+    let signature = responses::signature(model, &choice.message.responses_reasoning);
     if let Some(thinking) = choice
         .message
         .reasoning_content
         .filter(|value| !value.is_empty())
         .or(choice.message.reasoning.filter(|value| !value.is_empty()))
         .or((!inline_thinking.is_empty()).then_some(inline_thinking))
+        .or(signature.is_some().then(String::new))
     {
         content.push(OutputContentBlock::Thinking {
             thinking,
-            signature: None,
+            signature,
         });
     }
     if !text.is_empty() {
@@ -2255,6 +2316,65 @@ mod tests {
     }
 
     #[test]
+    fn responses_reasoning_makes_the_round_trip() {
+        let item = json!({"type": "reasoning", "id": "rs", "encrypted_content": "x"});
+        let mut state = super::StreamState::new("opencode/gpt-6-luna".to_string());
+        let chunk = |delta: serde_json::Value| {
+            serde_json::from_value(json!({"choices": [{"delta": delta}]})).unwrap()
+        };
+        let mut events = state
+            .ingest_chunk(chunk(json!({"responses_reasoning": item})))
+            .unwrap();
+        events.extend(state.ingest_chunk(chunk(json!({"content": "hi"}))).unwrap());
+        let signature = events
+            .iter()
+            .find_map(|event| match event {
+                StreamEvent::ContentBlockDelta(ContentBlockDeltaEvent {
+                    index: 0,
+                    delta: ContentBlockDelta::SignatureDelta { signature },
+                }) => Some(signature.clone()),
+                _ => None,
+            })
+            .expect("the block is signed before the text starts");
+        let request = |signature: &str| MessageRequest {
+            model: "opencode/gpt-6-luna".to_string(),
+            max_tokens: 10,
+            messages: vec![
+                InputMessage::user_text("go"),
+                InputMessage {
+                    role: "assistant".to_string(),
+                    content: vec![
+                        InputContentBlock::Thinking {
+                            thinking: String::new(),
+                            signature: Some(signature.to_string()),
+                        },
+                        InputContentBlock::ToolUse {
+                            id: "c".to_string(),
+                            name: "read".to_string(),
+                            input: json!({}),
+                        },
+                    ],
+                },
+            ],
+            ..Default::default()
+        };
+        let build = |items| {
+            super::build_request_body(
+                &request(&signature),
+                OpenAiCompatConfig::openai(),
+                "https://opencode.ai/v1",
+                items,
+            )
+        };
+        assert_eq!(
+            build(true)["messages"][1]["responses_reasoning"],
+            json!([item])
+        );
+        // Chat completions never see them.
+        assert!(!build(false).to_string().contains("responses"));
+    }
+
+    #[test]
     fn local_servers_are_asked_for_prompt_progress() {
         let chunk: super::ChatCompletionChunk = serde_json::from_str(
             r#"{"id":"x","choices":[],"prompt_progress":{"total":10250,"cache":0,"processed":4096,"time_ms":4000}}"#,
@@ -2487,6 +2607,7 @@ mod tests {
             model: "deepseek-v4-pro".to_string(),
             choices: vec![super::ChatChoice {
                 message: super::ChatMessage {
+                    responses_reasoning: Vec::new(),
                     role: "assistant".to_string(),
                     content: Some("final answer".to_string()),
                     reasoning_content: Some("hidden thought".to_string()),
@@ -2526,6 +2647,7 @@ mod tests {
                 model: Some("deepseek-v4-pro".to_string()),
                 choices: vec![super::ChunkChoice {
                     delta: super::ChunkDelta {
+                        responses_reasoning: None,
                         content: None,
                         reasoning_content: Some("think".to_string()),
                         reasoning: None,
@@ -2545,6 +2667,7 @@ mod tests {
                     model: None,
                     choices: vec![super::ChunkChoice {
                         delta: super::ChunkDelta {
+                            responses_reasoning: None,
                             content: Some(" answer".to_string()),
                             reasoning_content: None,
                             reasoning: None,

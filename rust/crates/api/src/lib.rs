@@ -40,6 +40,7 @@ pub use providers::openai_compat::{
     OpenAiCompatConfig,
 };
 pub use providers::opencode;
+pub use providers::responses::is_signature as is_responses_signature;
 pub use providers::{
     detect_provider_kind, max_tokens_for_model, max_tokens_for_model_with_override,
     model_family_identity_for, model_family_identity_for_kind, model_token_limit,
