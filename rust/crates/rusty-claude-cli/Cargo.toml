@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 api = { path = "../api" }
 commands = { path = "../commands" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 crossterm = "0.28"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 pulldown-cmark = "0.13"

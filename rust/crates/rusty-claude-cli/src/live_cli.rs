@@ -120,6 +120,9 @@ impl LiveCli {
         &mut self,
         command: SlashCommand,
     ) -> Result<bool, Box<dyn std::error::Error>> {
+        let Some(command) = self.ask_for_argument(command)? else {
+            return Ok(false);
+        };
         Ok(match command {
             SlashCommand::LocalAction { name, args } => {
                 self.run_local_action(name, args.as_deref())?
@@ -271,7 +274,7 @@ impl LiveCli {
                 false
             }
             SlashCommand::Setup => {
-                if let Err(e) = setup_wizard::run_setup_wizard() {
+                if let Err(e) = self.log_in() {
                     eprintln!("Setup wizard failed: {e}");
                 }
                 false

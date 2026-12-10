@@ -314,7 +314,8 @@ impl LiveCli {
 
     // ───────────────────────────── reports ─────────────────────────────
 
-    /// `/usage`: token usage and cost for the session.
+    /// `/usage`: token usage and cost for the session, and graphs of it and
+    /// of the last two weeks.
     pub(crate) fn run_usage(&self) {
         let tracker = UsageTracker::from_session(self.runtime.session());
         let total = tracker.cumulative_usage();
@@ -351,6 +352,15 @@ impl LiveCli {
                 ""
             }
         );
+        let messages = &self.runtime.session().messages;
+        let calls = messages
+            .iter()
+            .filter_map(|message| message.usage)
+            .collect::<Vec<_>>();
+        let graphs = crate::usage_graph::report(&calls);
+        if !graphs.is_empty() {
+            println!("\n{graphs}");
+        }
     }
 
     /// `/context [show|clear]`.

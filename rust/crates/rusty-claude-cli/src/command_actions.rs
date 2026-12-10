@@ -266,13 +266,11 @@ API accounts manage limits with their API provider; this command does not change
             "/artifacts" => self.local_artifacts(args)?,
             "/fast" => self.toggle_fast(args)?,
             "/login" => {
-                // The provider, API key and model, saved to ~/.claw/settings.json.
-                crate::setup_wizard::run_setup_wizard()?;
-                self.refresh_settings()?;
+                self.log_in()?;
             }
             "/logout" => {
-                runtime::clear_user_provider_settings()?;
-                println!("Removed the saved provider, key and model from ~/.claw/settings.json. Keys in environment variables (ANTHROPIC_API_KEY, OPENAI_API_KEY, …) still apply; unset them to sign out completely. /login sets a provider again.");
+                crate::setup_wizard::run_logout()?;
+                crate::forget_available_models();
             }
             "/auto-mode-setup" => self.auto_mode_setup(args)?,
             "/schedule" => schedule(args)?,
@@ -392,6 +390,17 @@ API accounts manage limits with their API provider; this command does not change
             preset.bash_approval()
         );
         Ok(())
+    }
+
+    /// `/login`, `/setup`: the provider, sign-in and model, saved to
+    /// `~/.claw/settings.json` and used from the next message on.
+    pub(crate) fn log_in(&mut self) -> Result<()> {
+        let Some(model) = crate::setup_wizard::run_setup_wizard()? else {
+            return Ok(());
+        };
+        crate::forget_available_models();
+        self.set_model(Some(model))?;
+        self.refresh_settings()
     }
 
     fn refresh_settings(&mut self) -> Result<()> {

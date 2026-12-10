@@ -464,10 +464,7 @@ pub(crate) fn run_trust() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     for file in files {
-        println!("── {} ──", file.path.display());
-        println!("{}", file.contents.trim_end());
-        println!("──");
-        println!("Ignored until trusted: {}", file.ignored_keys.join(", "));
+        show_untrusted_file(&file);
         print!("Trust this exact content? Hooks, MCP servers and sandbox or permission settings in it apply on this machine. [y/N] ");
         io::stdout().flush()?;
         let mut answer = String::new();
@@ -480,6 +477,69 @@ pub(crate) fn run_trust() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+fn show_untrusted_file(file: &runtime::UntrustedConfigFile) {
+    println!("── {} ──", printable(&file.path.display().to_string()));
+    println!("{}", printable(file.contents.trim_end()));
+    println!("──");
+    println!(
+        "Ignored until trusted: {}",
+        printable(&file.ignored_keys.join(", "))
+    );
+}
+
+/// `text` with its control characters made visible: a file must not be able
+/// to hide part of itself from the user reviewing it.
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\n' | '\t' => c,
+            c if c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') => {
+                '\u{fffd}'
+            }
+            c => c,
+        })
+        .collect()
+}
+
+/// When claw opens in a terminal: asks about each project config file that is
+/// being ignored, once per content. Returns whether one was trusted, so its
+/// settings have to be read again. Like `claw trust`, nothing the model runs
+/// can answer it.
+pub(crate) fn ask_about_untrusted_files() -> Result<bool, Box<dyn std::error::Error>> {
+    let loader = ConfigLoader::default_for(env::current_dir()?);
+    let mut trusted = false;
+    for file in loader.untrusted_files() {
+        if file.ignored {
+            continue;
+        }
+        println!("This project has settings of its own that claw is not using yet:\n");
+        show_untrusted_file(&file);
+        let options = [
+            (
+                "Keep ignoring them".to_string(),
+                Some("do not ask again unless the file changes".to_string()),
+            ),
+            (
+                "Use them".to_string(),
+                Some(
+                    "only if you know who wrote this: hooks, MCP servers and permissions in it apply on this machine"
+                        .to_string(),
+                ),
+            ),
+        ];
+        match ask::pick("Use this project's settings?", &options, 0, false)? {
+            ask::Pick::Index(1) => {
+                loader.trust(&file)?;
+                trusted = true;
+            }
+            ask::Pick::Index(_) => loader.keep_ignoring(&file)?,
+            // Not now: asks again next time.
+            _ => {}
+        }
+    }
+    Ok(trusted)
 }
 
 pub(crate) fn run_init(output_format: CliOutputFormat) -> Result<(), Box<dyn std::error::Error>> {

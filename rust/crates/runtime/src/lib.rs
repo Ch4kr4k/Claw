@@ -103,10 +103,11 @@ pub use compact::{
     truncate_large_tool_results, CompactionConfig, CompactionResult, SUMMARY_SYSTEM_PROMPT,
 };
 pub use config::{
-    claude_config_home, clear_user_provider_settings, default_config_home, read_user_setting,
-    read_user_setting_value, save_user_provider_settings, save_user_setting,
-    save_user_setting_value, suppress_config_warnings_for_json_mode, ApiTimeoutConfig, ConfigEntry,
-    ConfigError, ConfigFileReport, ConfigFileStatus, ConfigInspection, ConfigLoader, ConfigSource,
+    claude_config_home, clear_user_provider_settings, default_config_home, hold_untrusted_warnings,
+    read_user_setting, read_user_setting_value, release_untrusted_warnings,
+    save_user_provider_settings, save_user_setting, save_user_setting_value,
+    suppress_config_warnings_for_json_mode, ApiTimeoutConfig, ConfigEntry, ConfigError,
+    ConfigFileReport, ConfigFileStatus, ConfigInspection, ConfigLoader, ConfigSource,
     McpConfigCollection, McpInvalidServerConfig, McpManagedProxyServerConfig, McpOAuthConfig,
     McpRemoteServerConfig, McpSdkServerConfig, McpServerConfig, McpStdioServerConfig, McpTransport,
     McpWebSocketServerConfig, OAuthConfig, ProviderFallbackConfig, ResolvedPermissionMode,
@@ -171,10 +172,10 @@ pub use memory::{
 };
 pub use oauth::{
     clear_oauth_credentials, code_challenge_s256, credentials_path, generate_pkce_pair,
-    generate_state, load_oauth_credentials, loopback_redirect_uri, parse_oauth_callback_query,
-    parse_oauth_callback_request_target, save_oauth_credentials, OAuthAuthorizationRequest,
-    OAuthCallbackParams, OAuthRefreshRequest, OAuthTokenExchangeRequest, OAuthTokenSet,
-    PkceChallengeMethod, PkceCodePair,
+    generate_state, load_credentials_entry, load_oauth_credentials, loopback_redirect_uri,
+    parse_oauth_callback_query, parse_oauth_callback_request_target, save_credentials_entry,
+    save_oauth_credentials, OAuthAuthorizationRequest, OAuthCallbackParams, OAuthRefreshRequest,
+    OAuthTokenExchangeRequest, OAuthTokenSet, PkceChallengeMethod, PkceCodePair,
 };
 pub use permissions::{
     bash_approval_key, bash_command_destructive_risk, bash_command_risk, is_host_execution_request,

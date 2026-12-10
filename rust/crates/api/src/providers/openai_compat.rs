@@ -16,7 +16,7 @@ use crate::types::{
     ToolChoice, ToolDefinition, ToolResultContentBlock, Usage,
 };
 
-use super::{preflight_message_request, resolve_model_alias, Provider, ProviderFuture};
+use super::{preflight_message_request, resolve_model_alias, responses, Provider, ProviderFuture};
 
 pub const DEFAULT_XAI_BASE_URL: &str = "https://api.x.ai/v1";
 pub const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
@@ -112,11 +112,23 @@ impl OpenAiCompatConfig {
 pub struct OpenAiCompatClient {
     http: reqwest::Client,
     api_key: String,
+    /// Send the saved OpenCode account's token instead of `api_key`. It is
+    /// read per request, since it expires during long sessions.
+    opencode_account: bool,
+    /// The conversation, named to providers that route by it (`OpenCode`).
+    session_id: Option<String>,
     config: OpenAiCompatConfig,
     base_url: String,
     max_retries: u32,
     initial_backoff: Duration,
     max_backoff: Duration,
+}
+
+/// The API that serves a request.
+struct Route<'a> {
+    base_url: &'a str,
+    /// The Responses API instead of chat completions.
+    responses: bool,
 }
 
 impl OpenAiCompatClient {
@@ -133,6 +145,8 @@ impl OpenAiCompatClient {
         Self {
             http: build_http_client_or_default(),
             api_key: api_key.into(),
+            opencode_account: false,
+            session_id: None,
             config,
             base_url: read_base_url(config),
             max_retries: DEFAULT_MAX_RETRIES,
@@ -143,8 +157,13 @@ impl OpenAiCompatClient {
 
     pub fn from_env(config: OpenAiCompatConfig) -> Result<Self, ApiError> {
         let base_url = read_base_url(config);
+        let mut opencode_account = false;
         let api_key = match read_env_non_empty(config.api_key_env)? {
             Some(api_key) => api_key,
+            None if super::opencode::account_serves(config.api_key_env, &base_url) => {
+                opencode_account = true;
+                String::new()
+            }
             None if config.provider_name == "OpenAI"
                 && is_local_openai_compatible_base_url(&base_url) =>
             {
@@ -157,7 +176,8 @@ impl OpenAiCompatClient {
                 ));
             }
         };
-        let client = Self::new(api_key, config);
+        let mut client = Self::new(api_key, config);
+        client.opencode_account = opencode_account;
         let client = if is_local_openai_compatible_base_url(&base_url) {
             client.with_http_client(build_http_client_for_local_server())
         } else {
@@ -203,6 +223,8 @@ impl OpenAiCompatClient {
         Some(Self {
             http: build_http_client_for_local_server(),
             api_key: "ollama".to_string(),
+            opencode_account: false,
+            session_id: None,
             config: OLLAMA_CONFIG,
             base_url,
             max_retries: DEFAULT_MAX_RETRIES,
@@ -214,6 +236,12 @@ impl OpenAiCompatClient {
     #[must_use]
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into();
+        self
+    }
+
+    #[must_use]
+    pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
         self
     }
 
@@ -262,9 +290,15 @@ impl OpenAiCompatClient {
         request.model = canonical;
 
         preflight_message_request(&request)?;
-        let response = self.send_with_retry(&request).await?;
+        let route = self.route(&request.model).await;
+        let response = self.send_with_retry(&request, &route).await?;
         let request_id = request_id_from_headers(response.headers());
-        let body = response.text().await.map_err(ApiError::from)?;
+        let mut body = response.text().await.map_err(ApiError::from)?;
+        if route.responses {
+            if let Ok(raw) = serde_json::from_str::<Value>(&body) {
+                body = responses::completion(&raw).to_string();
+            }
+        }
         if let Ok(raw) = serde_json::from_str::<serde_json::Value>(&body) {
             if let Some(err_obj) = raw.get("error") {
                 let msg = err_obj
@@ -317,7 +351,8 @@ impl OpenAiCompatClient {
         streaming_request.model = canonical;
 
         preflight_message_request(&streaming_request)?;
-        let response = self.send_with_retry(&streaming_request).await?;
+        let route = self.route(&streaming_request.model).await;
+        let response = self.send_with_retry(&streaming_request, &route).await?;
 
         Ok(MessageStream {
             request_id: request_id_from_headers(response.headers()),
@@ -325,22 +360,47 @@ impl OpenAiCompatClient {
             parser: OpenAiSseParser::with_context(
                 self.config.provider_name,
                 original_model.clone(),
-            ),
+            )
+            .reading_responses(route.responses),
             pending: VecDeque::new(),
             done: false,
             state: StreamState::new(original_model),
         })
     }
 
+    /// Where requests for `model` go: `OpenCode` has an API for its
+    /// subscription and one for its balance, and serves some models better
+    /// through the Responses API.
+    async fn route(&self, model: &str) -> Route<'_> {
+        let mut route = Route {
+            base_url: &self.base_url,
+            responses: false,
+        };
+        if self.config.api_key_env == super::opencode::API_KEY_ENV {
+            let id = wire_model_for_base_url(model, self.config, &self.base_url);
+            let key = (!self.opencode_account).then_some(self.api_key.as_str());
+            // A base URL of the user's own is used as it is.
+            let go = self.base_url == self.config.default_base_url
+                && super::opencode::on_go(&id, key).await;
+            if go {
+                route.base_url = super::opencode::GO_BASE_URL;
+            }
+            route.responses =
+                super::catalog::uses_responses_api(super::opencode::catalog_id(go), &id);
+        }
+        route
+    }
+
     async fn send_with_retry(
         &self,
         request: &MessageRequest,
+        route: &Route<'_>,
     ) -> Result<reqwest::Response, ApiError> {
         let mut attempts = 0;
 
         let last_error = loop {
             attempts += 1;
-            let retryable_error = match self.send_raw_request(request).await {
+            let retryable_error = match self.send_raw_request(request, route).await {
                 Ok(response) => match expect_success(response).await {
                     Ok(response) => return Ok(response),
                     Err(error) if error.is_retryable() && attempts <= self.max_retries + 1 => error,
@@ -371,20 +431,35 @@ impl OpenAiCompatClient {
     async fn send_raw_request(
         &self,
         request: &MessageRequest,
+        route: &Route<'_>,
     ) -> Result<reqwest::Response, ApiError> {
         // Pre-flight check: verify request body size against provider limits
-        check_request_body_size_for_base_url(request, self.config(), &self.base_url)?;
+        check_request_body_size_for_base_url(request, self.config(), route.base_url)?;
 
-        let request_url = chat_completions_endpoint(&self.base_url);
-        self.http
-            .post(&request_url)
+        let body =
+            build_chat_completion_request_for_base_url(request, self.config(), route.base_url);
+        let (endpoint, body) = if route.responses {
+            (
+                responses::endpoint(route.base_url),
+                responses::request(body),
+            )
+        } else {
+            (chat_completions_endpoint(route.base_url), body)
+        };
+        let post = self
+            .http
+            .post(endpoint)
             .header("content-type", "application/json")
-            .bearer_auth(&self.api_key)
-            .json(&build_chat_completion_request_for_base_url(
-                request,
-                self.config(),
-                &self.base_url,
-            ))
+            .json(&body);
+        let post = if self.config.api_key_env == super::opencode::API_KEY_ENV {
+            super::opencode::identify(post, self.session_id.as_deref())
+        } else {
+            post
+        };
+        if self.opencode_account {
+            return super::opencode::send_with_account(post).await;
+        }
+        post.bearer_auth(&self.api_key)
             .send()
             .await
             .map_err(ApiError::from)
@@ -518,6 +593,8 @@ struct OpenAiSseParser {
     buffer: Vec<u8>,
     provider: String,
     model: String,
+    /// Set when the stream comes from the Responses API.
+    responses: Option<responses::Reader>,
 }
 
 impl OpenAiSseParser {
@@ -526,7 +603,13 @@ impl OpenAiSseParser {
             buffer: Vec::new(),
             provider: provider.into(),
             model: model.into(),
+            responses: None,
         }
+    }
+
+    fn reading_responses(mut self, on: bool) -> Self {
+        self.responses = on.then(responses::Reader::default);
+        self
     }
 
     fn push(&mut self, chunk: &[u8]) -> Result<Vec<ChatCompletionChunk>, ApiError> {
@@ -534,6 +617,10 @@ impl OpenAiSseParser {
         let mut events = Vec::new();
 
         while let Some(frame) = next_sse_frame(&mut self.buffer) {
+            let frame = match &mut self.responses {
+                Some(reader) => reader.frame(frame),
+                None => frame,
+            };
             if let Some(event) = parse_sse_frame(&frame, &self.provider, &self.model)? {
                 events.push(event);
             }

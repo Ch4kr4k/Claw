@@ -98,6 +98,16 @@ impl ProviderClient {
         }
     }
 
+    /// Names the conversation to providers that route requests by it.
+    #[must_use]
+    pub fn with_session_id(self, session_id: &str) -> Self {
+        match self {
+            Self::Xai(client) => Self::Xai(client.with_session_id(session_id)),
+            Self::OpenAi(client) => Self::OpenAi(client.with_session_id(session_id)),
+            Self::Anthropic(_) => self,
+        }
+    }
+
     #[must_use]
     pub fn prompt_cache_stats(&self) -> Option<PromptCacheStats> {
         match self {

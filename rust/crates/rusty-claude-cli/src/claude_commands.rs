@@ -284,7 +284,7 @@ fn parse_style_file(path: &Path) -> Option<OutputStyle> {
 }
 
 /// Every style that can be chosen, built-in first.
-fn all_styles() -> Vec<OutputStyle> {
+pub(crate) fn all_styles() -> Vec<OutputStyle> {
     let cwd = env::current_dir().unwrap_or_default();
     let mut styles = builtin_styles();
     for style in custom_styles(&cwd) {

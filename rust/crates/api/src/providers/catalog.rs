@@ -35,6 +35,9 @@ pub struct CatalogLimit {
     /// Whether the model takes images (`modalities.input` lists "image");
     /// `None` when the catalog does not say.
     pub images: Option<bool>,
+    /// Served through OpenAI's Responses API rather than its provider's chat
+    /// completions (GPT, Grok and SubQ at OpenCode).
+    pub responses_api: bool,
 }
 
 type Table = HashMap<String, HashMap<String, CatalogLimit>>;
@@ -93,6 +96,31 @@ pub fn catalog_limit(provider: &str, model_id: &str) -> Option<CatalogLimit> {
             ..*limit
         })
         .max_by_key(|limit| limit.output)
+}
+
+/// Whether the catalog lists `model_id` at `provider`. `None` when it does
+/// not know the provider. OpenCode's embedding, image and voice models are
+/// served but not listed.
+#[must_use]
+pub fn lists_model(provider: &str, model_id: &str) -> Option<bool> {
+    let catalog = table()?;
+    Some(catalog.limits.get(provider)?.contains_key(model_id))
+}
+
+/// Whether the catalog lists `model_id` at `provider` itself as free.
+#[must_use]
+pub fn is_free(provider: &str, model_id: &str) -> bool {
+    table()
+        .and_then(|catalog| catalog.limits.get(provider)?.get(model_id)?.cost)
+        .is_some_and(|(input, output)| input == 0.0 && output == 0.0)
+}
+
+/// Whether `provider` itself serves `model_id` through the Responses API.
+#[must_use]
+pub fn uses_responses_api(provider: &str, model_id: &str) -> bool {
+    table()
+        .and_then(|catalog| Some(catalog.limits.get(provider)?.get(model_id)?.responses_api))
+        .unwrap_or(false)
 }
 
 /// Every OpenAI-compatible provider in the catalog. Empty when the catalog
@@ -247,6 +275,10 @@ fn parse_catalog(body: &str) -> Option<Catalog> {
                         cost,
                         replays_reasoning,
                         images,
+                        responses_api: model
+                            .pointer("/provider/npm")
+                            .and_then(Value::as_str)
+                            .is_some_and(|npm| npm == "@ai-sdk/openai"),
                     };
                     (found.context > 0 || found.output > 0).then(|| (id.clone(), found))
                 })
@@ -273,6 +305,7 @@ mod tests {
                     "cost": {"input": 0.3, "output": 1.2},
                     "modalities": {"input": ["text"], "output": ["text"]}},
                 "vl": {"limit": {"context": 1000, "output": 100},
+                    "provider": {"npm": "@ai-sdk/openai"},
                     "modalities": {"input": ["text", "image"], "output": ["text"]}},
                 "no-limit": {"name": "x"}
             }},
@@ -300,10 +333,12 @@ mod tests {
                 cost: Some((0.3, 1.2)),
                 replays_reasoning: false,
                 images: Some(false),
+                responses_api: false,
             })
         );
         assert_eq!(table["nvidia"].get("no-limit"), None);
         assert_eq!(table["nvidia"]["vl"].images, Some(true));
+        assert!(table["nvidia"]["vl"].responses_api);
         assert_eq!(
             table["openrouter"]["poolside/laguna-s-2.1:free"].images,
             None

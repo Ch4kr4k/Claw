@@ -108,6 +108,38 @@ env -u OLLAMA_HOST -u OPENAI_BASE_URL ~/.local/lib/claw/claw --model gpt-4.1
 Use any OpenAI model name that starts with `gpt-` (e.g. `gpt-4.1-mini`,
 `gpt-5.4`), or `openai/<name>` for others.
 
+### OpenCode
+
+Sign in with your OpenCode Console account, no key to copy: type `/login` in
+claw (or run `claw setup`), pick **OpenCode**, then **OpenCode Console account**. claw opens the approval page and shows the
+code to compare; approve it there, pick a workspace, and choose a model from
+the ones your workspace offers. Over SSH, open the printed link on any device.
+
+- The sign-in is kept in `~/.claw/credentials.json` (mode 0600), serves
+  `opencode/<model>`, and renews itself. It is separate
+  from the opencode app's own sign-in. `/logout` forgets it.
+- An API key works too: create one under **Keys** in the
+  [Console](https://opencode.ai/console), then pick **API key** in `/login` or
+  export `OPENCODE_API_KEY`. The variable wins over the account.
+- There is one `opencode/` prefix. A model your Go subscription includes uses the
+  subscription (marked **Go plan** in `/model`); any other is paid from your
+  balance. A used-up Go allowance is reported, never moved to the balance.
+  `opencode-go/<model>` still works and means the same.
+- `/model` lists what your workspace can use: paid models appear once the
+  workspace has a balance. The balance's free models are left out, since OpenCode
+  serves them to its own app only; the ones in the Go plan work.
+- Some Go models need a setting in the Console first (data training for the
+  `-contributor` ones, the Global region for others); the error says which.
+- claw uses the Responses API for the models OpenCode lists with it (GPT, Grok,
+  Muse, SubQ) and chat completions for the rest, Claude and Gemini included.
+- The account's token is only sent to the Console's own host. With
+  `OPENCODE_BASE_URL` pointing elsewhere, use a key; that URL is then used for
+  every model.
+
+```bash
+env -u OLLAMA_HOST ~/.local/lib/claw/claw --model opencode/glm-5.3
+```
+
 ### Z.ai, OpenRouter, DeepSeek, Gemini, Groq, Mistral, NVIDIA
 
 These are built in: each has its own key variable and a model prefix, so they
@@ -135,16 +167,14 @@ current ones. For Z.ai's GLM Coding Plan set
 
 **Every other provider opencode supports** works the same way: the
 [models.dev](https://models.dev) catalog lists about 190 OpenAI-compatible
-providers (OpenCode Zen and Go, Fireworks, Chutes, Moonshot, Together, Deep
+providers (Fireworks, Chutes, Moonshot, Together, Deep
 Infra's compatible API, …) with their API URL and key variable. Export the key
 it names and use `<provider id>/<model>`, for example
-`OPENCODE_API_KEY=… claw --model opencode/qwen3.6-plus` or
 `FIREWORKS_API_KEY=… claw --model fireworks-ai/accounts/fireworks/models/<model>`.
 `<PROVIDER_ID>_BASE_URL` overrides the URL (`fireworks-ai` → `FIREWORKS_AI_BASE_URL`).
 Built-in providers and `customProviders` take precedence over a catalog entry
 with the same id. `/login` lists them all (type to filter), and `/model` lists
-the models of each one whose key is set. OpenCode Zen's free models only work
-from the opencode app itself; through claw they need a paid Zen key.
+the models of each one whose key is set. A provider whose key is not set is not listed.
 
 claw learns each hosted model's context window and output limit from the
 [models.dev](https://models.dev) catalog (the one opencode uses), cached in

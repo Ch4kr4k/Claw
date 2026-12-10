@@ -1629,6 +1629,7 @@ pub mod pdf_extract;
 mod pty_tool;
 mod search_fallback;
 mod session_search;
+pub use session_search::session_files;
 mod signals;
 mod social;
 mod todo_events;

@@ -144,11 +144,19 @@ pub(crate) fn pick_model(current: &str) -> Result<Option<String>, Box<dyn std::e
     )
 }
 
+type CachedModels = Option<(Instant, Vec<(&'static str, Vec<String>)>)>;
+static AVAILABLE_MODELS: Mutex<CachedModels> = Mutex::new(None);
+
+/// Fetches the model lists again next time: the sign-ins changed.
+pub(crate) fn forget_available_models() {
+    *AVAILABLE_MODELS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
+
 /// The provider model lists, fetched once per 10 minutes.
 pub(crate) fn cached_available_models() -> Vec<(&'static str, Vec<String>)> {
-    type Cached = Option<(Instant, Vec<(&'static str, Vec<String>)>)>;
-    static CACHE: Mutex<Cached> = Mutex::new(None);
-    let mut cache = CACHE
+    let mut cache = AVAILABLE_MODELS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((at, models)) = cache.as_ref() {
@@ -197,6 +205,10 @@ pub(crate) fn model_picker_options(
         }
         if let Some(window) = known_context_window(model) {
             notes.push(format!("{}k context", window / 1000));
+        }
+        // The catalog's price is what the balance would pay.
+        if notes.iter().any(|note| note == setup_wizard::OPENCODE_GO) {
+            continue;
         }
         match api::hosted_model_cost(model) {
             _ if model.ends_with(":free") => notes.push("free".to_string()),

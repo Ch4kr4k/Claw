@@ -605,14 +605,14 @@ pub(crate) const SLASH_COMMAND_SPECS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         name: "login",
         aliases: &[],
-        summary: "Set up a provider, API key and model (saved to ~/.claw/settings.json)",
+        summary: "Sign in to a provider (API key, or your OpenCode account in the browser) and pick a model",
         argument_hint: None,
         resume_supported: false,
     },
     SlashCommandSpec {
         name: "logout",
         aliases: &[],
-        summary: "Remove the saved provider, API key and model from ~/.claw/settings.json",
+        summary: "Remove the saved provider, API key and model, or the OpenCode sign-in",
         argument_hint: None,
         resume_supported: false,
     },
@@ -724,7 +724,7 @@ pub(crate) const SLASH_COMMAND_SPECS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         name: "usage",
         aliases: &[],
-        summary: "Show detailed API usage statistics",
+        summary: "Show token usage and cost, with graphs per call, day and model",
         argument_hint: None,
         resume_supported: true,
     },

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Slash commands typed without their argument open a menu (`/effort`, `/permissions`, `/mcp`, `/plugins`, `/skills`, `/rewind`, `/session`, `/config`, `/help`, …) instead of printing usage.
+- A slash command that fails no longer ends the session.
+- `/login` can sign in to an OpenCode Console account in the browser, filters long model lists as you type, and switches to the chosen model at once; `/logout` forgets the account.
+- OpenCode is one provider, `opencode/<model>`: models in your Go subscription use it, others your balance. `/model` lists what your workspace can use, including the GPT, Grok, Claude, Gemini and SubQ models; GPT, Grok, Muse and SubQ go through the Responses API.
+- `/usage` draws graphs: context per model call, and tokens per day and per model over the last 14 days.
+- Opening claw in a project with unapproved settings asks about them once instead of printing a warning every time.
 - Added editable slash-command settings, permission rules, automatic memory controls, and sandbox toggles.
 - Added MCP server enable/disable and connection refresh commands.
 - Added local artifact discovery and reference prompts for designs, slides, diagrams, plugin authoring, and Anthropic API work.

@@ -37,6 +37,8 @@ not by line number.
 | `provider_client.rs` | `AnthropicRuntimeClient`: the session's client for compaction summaries; `turn_client` builds the provider client turns use (prompt cache, retry policy) |
 | `live_engine.rs` | Turns on the engine: `engine_config`, `engine_provider` (reply budget, thinking budget, fallbacks, error wording), the REPL turn view, quiet and side-prompt turns, `after_engine_turn` (usage, auto-compaction) |
 | `tool_executor.rs` | `CliToolExecutor`: allowed-list checks, `ToolSearch` loading, MCP/plugin tools, parallel read-only batches, tool output display, `CLAW_TOOL_RESULT_MAX_CHARS` cap |
+| `menus.rs` | Menus for slash commands typed without their argument. A menu row is a command line (`/effort high`) that runs like a typed one; add new choices there, not in the handlers |
+| `usage_graph.rs` | The graphs under `/usage`: context per model call, tokens per day and per model from every saved session. |
 | `permission_prompt.rs` | `CliPermissionPrompter`: `[y]es / [a]lways … / [N]o`, session approvals keyed by `bash_approval_key` |
 | `tests.rs` | `main.rs`'s unit tests (`mod tests;`); smaller test modules stay at the end of `main.rs` |
 

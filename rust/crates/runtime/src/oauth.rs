@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, Read};
-use std::path::PathBuf;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -298,6 +298,28 @@ pub fn clear_oauth_credentials() -> io::Result<()> {
     write_credentials_root(&path, &root)
 }
 
+/// One named entry of `credentials.json` (an account's saved session).
+/// `None` when the file or the entry is missing.
+pub fn load_credentials_entry(name: &str) -> io::Result<Option<Value>> {
+    let root = read_credentials_root(&credentials_path()?)?;
+    Ok(root.get(name).filter(|value| !value.is_null()).cloned())
+}
+
+/// Sets (or with `None`, removes) one named entry of `credentials.json`,
+/// keeping the others.
+pub fn save_credentials_entry(name: &str, value: Option<Value>) -> io::Result<()> {
+    let path = credentials_path()?;
+    let mut root = read_credentials_root(&path)?;
+    match value {
+        Some(value) => {
+            root.insert(name.to_string(), value);
+        }
+        None if root.remove(name).is_none() => return Ok(()),
+        None => {}
+    }
+    write_credentials_root(&path, &root)
+}
+
 pub fn parse_oauth_callback_request_target(target: &str) -> Result<OAuthCallbackParams, String> {
     let (path, query) = target
         .split_once('?')
@@ -375,8 +397,25 @@ fn write_credentials_root(path: &PathBuf, root: &Map<String, Value>) -> io::Resu
     let rendered = serde_json::to_string_pretty(&Value::Object(root.clone()))
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let temp_path = path.with_extension("json.tmp");
-    fs::write(&temp_path, format!("{rendered}\n"))?;
+    write_private(&temp_path, &format!("{rendered}\n"))?;
     fs::rename(temp_path, path)
+}
+
+/// Writes a file only its owner can read: it holds tokens.
+fn write_private(path: &Path, contents: &str) -> io::Result<()> {
+    // A leftover file would keep its old permissions.
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)?.write_all(contents.as_bytes())
 }
 
 fn base64url_encode(bytes: &[u8]) -> String {

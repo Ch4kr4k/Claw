@@ -33,6 +33,50 @@ fn emit_config_warning_once(warning: &str) {
     }
 }
 
+/// Warnings about untrusted project files, while [`hold_untrusted_warnings`]
+/// keeps them back.
+static HELD_UNTRUSTED_WARNINGS: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+/// Keeps back the warnings about untrusted project files until
+/// [`release_untrusted_warnings`]: an interactive start asks about the files
+/// instead.
+pub fn hold_untrusted_warnings() {
+    *HELD_UNTRUSTED_WARNINGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Vec::new());
+}
+
+/// Ends [`hold_untrusted_warnings`]. What was held is printed, or with `print`
+/// off counts as said: the user is asked about those files instead.
+pub fn release_untrusted_warnings(print: bool) {
+    let held = HELD_UNTRUSTED_WARNINGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    for warning in held.into_iter().flatten() {
+        if print {
+            emit_config_warning_once(&warning);
+        } else {
+            EMITTED_CONFIG_WARNINGS
+                .get_or_init(|| Mutex::new(HashSet::new()))
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(warning);
+        }
+    }
+}
+
+fn emit_untrusted_warning(warning: String) {
+    let mut held = HELD_UNTRUSTED_WARNINGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(held) = held.as_mut() {
+        held.push(warning);
+    } else {
+        emit_config_warning_once(&warning);
+    }
+}
+
 use crate::json::JsonValue;
 use crate::sandbox::{FilesystemIsolationMode, SandboxConfig};
 
@@ -432,6 +476,8 @@ impl From<std::io::Error> for ConfigError {
 /// trusts it (see [`ConfigLoader::untrusted_files`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UntrustedConfigFile {
+    /// The user saw this content before and chose to keep ignoring it.
+    pub ignored: bool,
     pub path: PathBuf,
     /// The file as read, for the user to review before trusting it.
     pub contents: String,
@@ -548,7 +594,13 @@ impl ConfigLoader {
                     return None;
                 }
                 let ignored_keys = crate::project_trust::restricted_keys(&parsed.object);
+                let ignored = crate::project_trust::is_ignored(
+                    &self.config_home,
+                    &entry.path,
+                    &parsed.object,
+                );
                 (!ignored_keys.is_empty()).then(|| UntrustedConfigFile {
+                    ignored,
                     digest: crate::project_trust::config_digest(&parsed.object),
                     path: entry.path,
                     contents: parsed.source,
@@ -563,6 +615,13 @@ impl ConfigLoader {
     /// explicit user action (`claw trust`), never a tool the model can call.
     pub fn trust(&self, file: &UntrustedConfigFile) -> Result<(), ConfigError> {
         crate::project_trust::trust(&self.config_home, &file.path, &file.digest)
+            .map_err(ConfigError::Io)
+    }
+
+    /// Records that the user looked at `file` and keeps ignoring it: claw
+    /// stops warning about it until its content changes.
+    pub fn keep_ignoring(&self, file: &UntrustedConfigFile) -> Result<(), ConfigError> {
+        crate::project_trust::ignore(&self.config_home, &file.path, &file.digest)
             .map_err(ConfigError::Io)
     }
 
@@ -618,9 +677,11 @@ impl ConfigLoader {
                 return Err(ConfigError::Parse(first_error.to_string()));
             }
             // Gated after validation, so mistakes in a file are still reported.
+            let ignored =
+                crate::project_trust::is_ignored(&self.config_home, &entry.path, &parsed.object);
             let untrusted = self.gate_untrusted(&entry, &mut parsed.object);
-            if let Some(warning) = untrusted {
-                emit_config_warning_once(&warning);
+            if let Some(warning) = untrusted.filter(|_| !ignored) {
+                emit_untrusted_warning(warning);
             }
             all_warnings.extend(validation.warnings);
             validate_optional_hooks_config(&parsed.object, &entry.path)?;

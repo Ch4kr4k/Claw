@@ -109,8 +109,11 @@ pub(crate) fn run_repl(
                         break;
                     }
                     Ok(Some(command)) => {
-                        if cli.handle_repl_command(command)? {
-                            cli.persist_session()?;
+                        // A failed command is no reason to end the session.
+                        match cli.handle_repl_command(command) {
+                            Ok(true) => cli.persist_session()?,
+                            Ok(false) => {}
+                            Err(error) => eprintln!("error: {error}"),
                         }
                         continue;
                     }

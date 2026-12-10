@@ -622,7 +622,7 @@ request or change billing.
 |---|---|
 | `/help` | List commands |
 | `/status` | Model, permissions, workspace, loaded memory files |
-| `/model [name]` | Switch the model. Without a name it opens a list: the current model, your aliases, and the models of every provider whose key is set, plus the local server's when it is running. Each row shows the provider, context size and whether it's free. Type to filter (every word must match), ↑↓ and Enter to pick, Esc clears the filter, then cancels. Enter on text that matches nothing uses it as the model name. The list fits the terminal height, and the model lists load in the background when claw starts. A switch (from the list or `/model <name>`) is saved as `model` in `~/.claw/settings.json`, so claw starts with it next time |
+| `/model [name]` | Switch the model. Without a name it opens a list: the current model, your aliases, and the models of every provider whose key is set (for OpenCode also a signed-in account), plus the local server's when it is running. A provider without a key is not listed; after removing a key, start claw from a new terminal, since an open one keeps the old variables. Each row shows the provider, context size and whether it's free. Type to filter (every word must match), ↑↓ and Enter to pick, Esc clears the filter, then cancels. Enter on text that matches nothing uses it as the model name. The list fits the terminal height, and the model lists load in the background when claw starts. A switch (from the list or `/model <name>`) is saved as `model` in `~/.claw/settings.json`, so claw starts with it next time |
 | `/permissions [mode]` | Show or switch the permission mode |
 | `/effort [low\|medium\|high\|default]` | Reasoning effort for models that support it |
 | `/fast [on\|off]` | Quicker replies: low reasoning effort, and the `fastModel` setting's model if you set one; `off` restores both |
@@ -648,7 +648,7 @@ request or change billing.
 | `/dataviz [request]` | Chart and dashboard design guidance |
 | `/run-skill-generator` | Write a project skill that teaches `/run` and `/verify` to start the app |
 | `/context [show\|clear]` | Estimated tokens versus the model's context window, the auto-compaction threshold, and where they go: system prompt, tool definitions (as sent, after deferral), message text, tool calls, tool results, thinking, images |
-| `/usage`, `/cost` | Token usage, estimated cost, cache hit rate |
+| `/usage`, `/cost` | Token usage, estimated cost, cache hit rate. `/usage` also draws graphs: the context each model call of this session read (cached or new: a tall column of new tokens is a cache miss), and the tokens of the last 14 days per day and per model, from the saved sessions of every project. A session counts for the last model it used, and calls removed by a compaction or `/clear` are not in it |
 | `/stats` | Token usage and cost, plus a speed table for the last turn: per model request, the context size and how much of it the server had cached, the wait for the first token, the generating time and output tokens/s, and the time the tools took; then session averages. A low cache share means the prompt is re-read every step; a long first-token wait means slow prompt reading |
 | `/resume [session]`, `/session` | Load, list, fork or delete saved sessions. `/resume` alone lists this folder's sessions (newest first, by their first request, with age and size) to pick from; type to filter |
 | `/rename <name>` | Name the session |
@@ -724,7 +724,8 @@ mode on and starts planning that task.
 | `/theme [name]` | `dark`, `light`, `solarized-dark`, `solarized-light`, `tokyo-night`, `none`; saved for next time |
 | `/config`, `/memory`, `/hooks`, `/mcp`, `/agents`, `/skills`, `/plugin` | Inspect configuration and extensions |
 | `/doctor`, `/sandbox`, `/version`, `/providers`, `/setup` | Diagnostics and provider setup |
-| `/login`, `/logout` | Set up a provider, key and model (the setup wizard), or remove the saved ones from `~/.claw/settings.json`. Providers: Anthropic, OpenAI, Z.ai, OpenRouter, DeepSeek, Gemini, Groq, Mistral, NVIDIA, xAI, DashScope, your `customProviders`, and local or custom OpenAI-compatible servers; the model list is fetched from the provider. Pick with ↑↓ and Enter (1-9 jump; long lists scroll; "Type something else" for an unlisted model); Enter on an empty answer keeps the current value; Esc cancels at any step and saves nothing |
+| Any command without its argument | Opens a menu instead of printing usage: `/effort`, `/permissions`, `/theme`, `/output-style`, `/color`, `/tui`, `/scroll-speed`, `/autocompact`, `/advisor`, `/auto-mode-setup`, `/sandbox`, `/memory`, `/config`, `/mcp` and `/plugins` (turn on and off, reconnect, details), `/skills`, `/agents`, `/session` (resume, fork, delete), `/rewind`, `/tasks`, `/stop`, `/clear` and `/help` (search every command and run it). ↑↓ and Enter choose, 1-9 jump, long lists filter as you type, Esc leaves without changing anything. The typed forms (`/effort high`, `/mcp list`) work as before |
+| `/login`, `/logout` | Set up a provider, sign-in and model (the setup wizard) and switch to it at once, or remove the saved ones from `~/.claw/settings.json`. OpenCode offers a browser sign-in with your Console account besides an API key (see `PROVIDERS.md`); `/logout` forgets it, asking which to remove when another provider is saved too. Providers: Anthropic, OpenAI, OpenCode (Zen and Go), Z.ai, OpenRouter, DeepSeek, Gemini, Groq, Mistral, NVIDIA, xAI, DashScope, your `customProviders`, and local or custom OpenAI-compatible servers; the model list is fetched from the provider. Pick with ↑↓ and Enter (1-9 jump; long lists filter as you type; "Type something else", or the full name in a filtered list, for an unlisted model); Enter on an empty answer keeps the current value; Esc cancels at any step and saves nothing |
 | `/auto-mode-setup [careful\|balanced\|autonomous]` | How much runs without asking. `careful`: every shell command asks. `balanced`: only risky ones ask, and common read-only and build/test commands are allowed. `autonomous`: full access, risky commands ask, destructive ones (force push, `rm -rf /`, `sudo`, …) are denied. Written to `.claw/settings.local.json` |
 | `/schedule [list\|add <cron> <prompt>\|remove <id>\|run <id>]` | Routines on this machine: an entry in your crontab runs `claw -p "<prompt>"` in this directory on the schedule (`"0 9 * * 1-5"`, `@daily`), with workspace-write permissions, logging to `~/.claw/schedules/<id>.log`. `run` starts one now |
 | `/init` | Create a starter `CLAUDE.md` for the repository |
@@ -737,7 +738,7 @@ project's own `.git`. This covers edits made by any tool, including shell
 commands. Checkpoints survive restarts.
 
 ```text
-/rewind        # list checkpoints for this session (same as /undo list)
+/rewind        # pick a checkpoint to go back to (same as /undo list)
 /undo          # revert the last request's file changes
 /rewind 3      # revert the last three requests (same as /undo 3)
 ```
@@ -1445,8 +1446,10 @@ Until you trust a file, claw uses only its presentation keys (`theme`,
 `editorMode`, `viewMode`, `outputStyle`, `diffPanel`, `scrollSpeed`,
 `autoCompactWindow`, `overflowToolResultChars`) and warns about the rest
 (hooks, MCP servers, sandbox, permissions, model and provider settings, ...).
-Run `claw trust` in the directory: it shows each such file and asks before
-trusting it. Trust is pinned to the file's content (recorded in
+When claw opens in a terminal it shows each such file and asks once: **Keep
+ignoring them** (the default; not asked again until the file changes), **Use
+them**, or Esc to be asked again next time. `claw trust` in the directory asks
+again at any time. Elsewhere (`-p`, pipes) claw prints a warning instead. Trust is pinned to the file's content (recorded in
 `~/.claw/trusted-project-configs.json`), so any later change, by anyone,
 needs a new approval. Edits you make through claw (`/permissions`, `/config`,
 `/auto-mode-setup`, `/init`) keep a file trusted when it was trusted before.
@@ -1539,6 +1542,7 @@ Hooks, MCP servers and plugins are described in [`USAGE.md`](./USAGE.md).
 | `CLAW_TEXT_TOOL_CALLS` | `0` stops running tool calls a model wrote as text (`<tool_call>…`, `<function=…>`) |
 | `CLAW_DEFER_TOOLS` | `0` sends every tool's full description, instead of listing the specialised tools by name in `ToolSearch` |
 | `CLAW_TOOL_RESULT_MAX_CHARS` | Cap on what one tool call sends to a local model (the launcher sets 12000). Hosted models get a quarter of their context window instead (4k–100k characters). A cut result is saved whole under `~/.claw/tool-output/` (kept a week) and the note tells the model where to read the rest |
+| `CLAW_OPENCODE_CONSOLE_URL` | The OpenCode Console `/login` signs in to (default `https://opencode.ai/console`) |
 | `CLAW_MODELS_CATALOG=0` | Don't look up hosted models' context and output limits in the models.dev catalog |
 | `CLAW_MODELS_URL` | Where to fetch the catalog's `api.json` (default `https://models.dev`) |
 | `CLAW_SNAPSHOTS=0` | Turn off checkpoints |

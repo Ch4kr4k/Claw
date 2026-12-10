@@ -42,6 +42,14 @@ The 19 rows still `no` need Anthropic-hosted services or a claude.ai account (`/
 
 Verification for this pass: `cargo test -p commands` 44 passed (help and parser tests updated for the 7 new specs and `/login`); `cargo test -p rusty-claude-cli --bin claw` 285 passed, including new tests for cron-line parsing, crontab entries, shell quoting, the auto-mode presets, and the review and autofix prompts. Not exercised end to end: `/schedule add` (it edits the real crontab) and `/login` (interactive wizard).
 
+## Interactive pass (2026-12-10)
+
+No commands were added; these changed:
+- **Menus.** In a terminal, these open a menu when typed without an argument: `/effort`, `/permissions`, `/theme`, `/output-style`, `/color`, `/tui`, `/scroll-speed`, `/autocompact`, `/advisor`, `/auto-mode-setup`, `/sandbox`, `/memory`, `/config`, `/mcp`, `/plugins`, `/skills`, `/agents`, `/session`, `/rewind`, `/tasks`, `/stop`, `/clear` and `/help`. The typed forms are unchanged, and without a terminal the text reports remain. Code: `menus.rs`.
+- **`/login`, `/logout`.** Browser sign-in with an OpenCode account.
+- **`/model`.** Lists only providers with a key or sign-in; OpenCode is one provider.
+- **`/usage`.** Graphs. Code: `usage_graph.rs`.
+
 |Command|purpose|Implemented-yes/no|implementedby|opus-review|
 |---|---|---|---|---|
 |`/add-dir <path>`|Allow file tools to access another directory during this session.|yes|opus|—|
@@ -99,16 +107,16 @@ Verification for this pass: `cargo test -p commands` 44 passed (help and parser 
 |`/install-slack-app`|Install the Slack integration.|no||Not attempted by Astra.|
 |`/keybindings`|Create or display Claw's keyboard configuration file; no editor-launch interface.|yes|opus|—|
 |`/list-agents`|List background Claw sessions and jobs; does not provide the upstream directory of messageable peers.|yes|opus|—|
-|`/login`|Runs the setup wizard: provider, API key and model, saved to `~/.claw/settings.json`. No claude.ai account sign-in.|yes|opus|—|
-|`/logout`|Removes the saved provider, key and model from `~/.claw/settings.json`; says that keys in environment variables still apply.|yes|opus|—|
+|`/login`|Runs the setup wizard: provider, API key (or OpenCode account sign-in) and model, saved to `~/.claw/settings.json`. No claude.ai account sign-in.|yes|opus|—|
+|`/logout`|Removes the saved provider, key and model from `~/.claw/settings.json`, the OpenCode account sign-in, or both (asks which); says that keys in environment variables still apply.|yes|opus|—|
 |`/loop [interval] [prompt]`|Repeat a supplied prompt at an interval until interrupted; no prompt-free maintenance mode or adaptive pacing.|yes|opus|—|
 |`/mcp [reconnect (<server>\|all)\|enable\|disable [<server>\|all]]`|Adds `enable\|disable [server\|all]` (persisted in `mcpServerStates`) and `reconnect`, which rebuilds the runtime and rediscovers tools; list/show unchanged. No MCP OAuth.|yes|astra|Pass. Disabled servers are filtered at startup, and a more specific scope can re-enable a server (tested). Fixed by Opus: the `/help` hint, unknown-action error and stale tests are updated.|
 |`/memory`|`list`, `on\|off` (persists `autoMemoryEnabled`), `edit [project\|user\|auto]` in `$EDITOR`, then reloads instructions.|yes|astra|Pass. `CLAW_AUTO_MEMORY=0` still overrides. `edit project` targets `./CLAUDE.md` in the cwd, not the git root. Fixed by Opus: the `/help` hint lists the subcommands.|
 |`/mobile`|Show mobile download codes.|no||Not attempted by Astra.|
-|`/model [model]`|Switch the current runtime's model; no interactive picker or saving a new default through this handler.|yes|opus|—|
+|`/model [model]`|Switch the model and save it as the default. Bare opens a filterable list of the models of every provider with a key or sign-in, plus the local server's.|yes|opus|—|
 |`/output-style [style]`|List and select built-in or custom response styles, saving the selection.|yes|opus|—|
 |`/passes`|Share subscription trial passes.|no||Not attempted by Astra.|
-|`/permissions`|Adds `list` and `add\|remove allow\|ask\|deny <rule>` on project-local settings, applied live; mode switching unchanged. No interactive rule editor.|yes|astra|Pass. Additive scopes are handled honestly: `remove` refuses inherited rules. Fixed by Opus: `list` printed a `{:?}` dump and now prints readable per-bucket lists (tested); the `/help` hint lists the rule subcommands.|
+|`/permissions`|Adds `list` and `add\|remove allow\|ask\|deny <rule>` on project-local settings, applied live; bare opens a menu of the modes. No interactive rule editor.|yes|astra|Pass. Additive scopes are handled honestly: `remove` refuses inherited rules. Fixed by Opus: `list` printed a `{:?}` dump and now prints readable per-bucket lists (tested); the `/help` hint lists the rule subcommands.|
 |`/plan [description]`|Enter read-only planning mode, optionally starting a task; restore the previous permission mode when leaving.|yes|opus|—|
 |`/plugin [subcommand]`|Manage local plugins, including installation, enablement, removal, and updates.|yes|opus|—|
 |`/plugin-authoring`|Prompts the model to read the local plugin loader and schema, then build and validate a plugin.|yes|astra|Pass. Prompt-only.|
@@ -126,10 +134,10 @@ Verification for this pass: `cargo test -p commands` 44 passed (help and parser 
 |`/rename [name]`|Set a session title; without a name, Claw shows the existing title rather than generating one.|yes|opus|—|
 |`/resume [session]`|Load a saved local session; an explicit session reference is required, without the upstream picker.|yes|opus|—|
 |`/review [low\|medium\|high\|xhigh\|max\|ultra] [--fix] [--comment] [--max-findings n\|all\|default] [pr#\|branch\|path]`|Run the local review prompt; `/code-review` is an alias. Advanced upstream review flags are not parsed.|yes|opus|—|
-|`/rewind`|List checkpoints or undo the last N requests, restoring files and conversation where possible; no selected-message summarization.|yes|opus|—|
+|`/rewind`|Pick a checkpoint from a menu, or undo the last N requests, restoring files and conversation where possible; no selected-message summarization.|yes|opus|—|
 |`/run`|Prompt the model to build, launch, and exercise the application with available tools.|yes|opus|—|
 |`/run-skill-generator`|Prompt creation of a project skill describing verified build, launch, exercise, and cleanup steps.|yes|opus|—|
-|`/sandbox`|Bare `/sandbox` or `status` reports; `on`, `off` or `toggle` persist `sandbox.enabled` in local settings and apply live. `--resume` shows status only.|yes|astra|Pass. Fixed by Opus: bare `/sandbox` toggled silently; it now only shows status.|
+|`/sandbox`|Bare opens a menu; `status` reports; `on`, `off` or `toggle` persist `sandbox.enabled` in local settings and apply live. `--resume` shows status only.|yes|astra|Pass. Fixed by Opus: bare `/sandbox` toggled silently; it now only shows status.|
 |`/schedule [description]`|`list`, `add <cron> <prompt>`, `remove <id>`, `run <id>`: tagged entries in the user's crontab run `claw -p` in the directory with workspace-write permissions, logging to `~/.claw/schedules/<id>.log`. Runs on this machine, not claude.ai. In-session scheduling is the CronCreate tool.|yes|opus|—|
 |`/scroll-speed`|Inspect or persist the number of rows scrolled per wheel step.|yes|opus|—|
 |`/security-review`|Prompt a security review; defaults to pending changes or the latest commit, not comparison with origin's default branch.|yes|opus|—|
@@ -155,7 +163,7 @@ Verification for this pass: `cargo test -p commands` 44 passed (help and parser 
 |`/ultrareview [PR or branch]`|Prompt-backed multi-agent review: four background sub-agents (correctness, security, performance, tests) over the diff; findings are verified, then reported with the ReportFindings tool. Local sub-agents instead of cloud review agents.|yes|opus|—|
 |`/update-config [request]`|Prompt a settings change in the appropriate Claw configuration file while preserving other keys.|yes|opus|—|
 |`/upgrade`|Opens the claude.ai upgrade page, or prints the URL.|yes|astra|Pass (browser redirect).|
-|`/usage`|Show session tokens, API calls, and estimated cost; no Anthropic subscription-limit integration.|yes|opus|—|
+|`/usage`|Show session tokens, API calls, and estimated cost, with graphs per model call, day and model; no Anthropic subscription-limit integration.|yes|opus|—|
 |`/usage-credits`|Opens the claude.ai usage settings page, or prints the URL.|yes|astra|Pass (browser redirect).|
 |`/verify`|Prompt building and directly exercising changed behavior, with observed results.|yes|opus|—|
 |`/vim`|Toggles and persists a basic vim mode (`editorMode`): Esc enters normal; `i a I A`, `h j k l`, `w b 0 $`, `x`; Enter submits. No counts, operators, registers or undo.|yes|astra|Pass, minimal. While on, Esc no longer clears the input box (now documented). Unicode and multiline motions are tested.|

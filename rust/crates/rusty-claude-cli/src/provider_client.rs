@@ -89,6 +89,7 @@ pub(crate) fn turn_client(
             // OpenAI-compat endpoint users configure via
             // `OPENAI_BASE_URL` / `XAI_BASE_URL` / `DASHSCOPE_BASE_URL`.
             ApiProviderClient::from_model_with_anthropic_auth(&resolved_model, None)?
+                .with_session_id(session_id)
         }
     };
     // With a fallback model, a failing provider is not retried for

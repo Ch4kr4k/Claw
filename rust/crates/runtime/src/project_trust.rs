@@ -96,6 +96,32 @@ pub(crate) fn is_trusted(
         .is_some_and(|digest| *digest == config_digest(object))
 }
 
+/// Store value for a file the user chose to leave untrusted: no digest
+/// equals it, so it never counts as trust.
+fn ignored_mark(digest: &str) -> String {
+    format!("ignored:{digest}")
+}
+
+/// Whether the user saw this exact content and chose to keep ignoring it, so
+/// claw need not bring it up again.
+#[must_use]
+pub(crate) fn is_ignored(
+    config_home: &Path,
+    path: &Path,
+    object: &BTreeMap<String, JsonValue>,
+) -> bool {
+    trust_key(path).is_some_and(|key| {
+        read_trust_store(config_home)
+            .get(&key)
+            .is_some_and(|mark| *mark == ignored_mark(&config_digest(object)))
+    })
+}
+
+/// Records that the user keeps ignoring `path` with content `digest`.
+pub(crate) fn ignore(config_home: &Path, path: &Path, digest: &str) -> std::io::Result<()> {
+    trust(config_home, path, &ignored_mark(digest))
+}
+
 /// Records the user's approval of `path` with content `digest`. Call only
 /// from an explicit user action (`claw trust`, or a settings edit the user
 /// made through claw), never from a tool the model can invoke.
@@ -198,6 +224,26 @@ mod tests {
         ] {
             assert!(dropped.iter().any(|d| d == key), "{key} not dropped");
         }
+    }
+
+    #[test]
+    fn ignoring_a_file_never_trusts_it_and_ends_with_a_change() {
+        let root = std::env::temp_dir().join(format!("claw-ignore-{}", std::process::id()));
+        let (home, repo) = (root.join("home"), root.join("repo"));
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+        let path = repo.join(".claw.json");
+        fs::write(&path, "{}").unwrap();
+        let seen = object(r#"{"model":"x"}"#);
+        assert!(!is_ignored(&home, &path, &seen));
+        ignore(&home, &path, &config_digest(&seen)).unwrap();
+        assert!(is_ignored(&home, &path, &seen));
+        assert!(!is_trusted(&home, &path, &seen));
+        assert!(!is_ignored(&home, &path, &object(r#"{"model":"y"}"#)));
+        // Approving it later replaces the mark.
+        trust(&home, &path, &config_digest(&seen)).unwrap();
+        assert!(is_trusted(&home, &path, &seen) && !is_ignored(&home, &path, &seen));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

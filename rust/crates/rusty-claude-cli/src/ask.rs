@@ -657,6 +657,75 @@ pub fn ask_text(prompt: &str, hidden: bool) -> io::Result<Option<String>> {
     terminal_keys_paused(|| read_input(prompt, !hidden))
 }
 
+/// Shows a status line until `check` gives a result. `status` is drawn
+/// several times a second, `on_enter` runs when Enter is pressed, and Esc or
+/// Ctrl+C cancels (`None`).
+pub fn wait_for<T>(
+    mut status: impl FnMut() -> String,
+    mut check: impl FnMut() -> Option<T>,
+    mut on_enter: impl FnMut(),
+) -> io::Result<Option<T>> {
+    terminal_keys_paused(|| {
+        let margin = " ".repeat(OUTPUT_MARGIN);
+        let mut drawn = false;
+        terminal::enable_raw_mode()?;
+        let result = (|| loop {
+            if let Some(found) = check() {
+                return Ok(Some(found));
+            }
+            let width = terminal::size().map_or(80, |(cols, _)| usize::from(cols));
+            let width = width.saturating_sub(2 * OUTPUT_MARGIN).max(20);
+            let line: String = status().chars().take(width).collect();
+            let up = if drawn { "\x1b[1A" } else { "" };
+            let hide = if screen::active() { "\x1b[?25l" } else { "" };
+            screen::write_pane(format!("{hide}{up}\r\x1b[2K{margin}{line}\r\n").as_bytes())?;
+            drawn = true;
+            if !event::poll(WAIT_REDRAW)? {
+                continue;
+            }
+            if let Event::Key(key) = event::read()? {
+                match wait_key(key) {
+                    Some(WaitKey::Enter) => on_enter(),
+                    Some(WaitKey::Cancel) => return Ok(None),
+                    None => {}
+                }
+            }
+        })();
+        terminal::disable_raw_mode()?;
+        if screen::active() {
+            screen::clear_pane();
+        } else if drawn {
+            let mut stdout = io::stdout();
+            stdout.write_all(b"\x1b[1A\r\x1b[2K")?;
+            stdout.flush()?;
+        }
+        result
+    })
+}
+
+/// How often [`wait_for`] redraws and checks.
+const WAIT_REDRAW: std::time::Duration = std::time::Duration::from_millis(120);
+
+#[derive(Debug, PartialEq, Eq)]
+enum WaitKey {
+    Enter,
+    Cancel,
+}
+
+fn wait_key(key: KeyEvent) -> Option<WaitKey> {
+    if key.kind != KeyEventKind::Press {
+        return None;
+    }
+    match key.code {
+        KeyCode::Enter => Some(WaitKey::Enter),
+        KeyCode::Esc => Some(WaitKey::Cancel),
+        KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            Some(WaitKey::Cancel)
+        }
+        _ => None,
+    }
+}
+
 /// Runs `f` with the turn key watcher paused (if a turn is running), so the
 /// keyboard reaches `f`.
 fn terminal_keys_paused<T>(f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
@@ -981,6 +1050,19 @@ mod tests {
         assert_eq!(lines[3], "  [ ] 2. Integration");
         assert_eq!(lines[4], "      3. Type something else…");
         assert!(lines.iter().all(|line| line.chars().count() <= 40));
+    }
+
+    #[test]
+    fn waiting_reacts_to_enter_and_cancel_keys_only() {
+        let press = |code, modifiers| super::wait_key(KeyEvent::new(code, modifiers));
+        let none = KeyModifiers::NONE;
+        assert_eq!(press(KeyCode::Enter, none), Some(super::WaitKey::Enter));
+        assert_eq!(press(KeyCode::Esc, none), Some(super::WaitKey::Cancel));
+        assert_eq!(
+            press(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            Some(super::WaitKey::Cancel)
+        );
+        assert_eq!(press(KeyCode::Char('c'), none), None);
     }
 
     #[test]

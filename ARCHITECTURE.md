@@ -379,6 +379,13 @@ input box when a reply is stopped.
 (`ANTHROPIC_*`, `OPENAI_*`, `XAI_API_KEY`, `OLLAMA_HOST`, DashScope prefixes).
 Both backends stream SSE into a common `StreamEvent` type.
 
+`OpenAiCompatClient::route` decides per request where an `opencode/` model
+goes: to the Go subscription's API when the workspace's plan includes the model
+(`opencode::on_go`, asked once per process and sign-in), else to the one paid
+from the balance. Models the catalog lists with OpenAI's Responses API go there;
+`api/src/providers/responses.rs` translates the chat-completions body and the
+reply's events, so request building and stream reading stay shared.
+
 `api/src/http_client.rs` builds every `reqwest` client:
 
 - `CLAW_API_CONNECT_TIMEOUT` (default 30 s) bounds connecting.
@@ -616,6 +623,7 @@ directory, the only place the sandbox lets the script reach.
 |---|---|
 | User config home | `$CLAW_CONFIG_HOME`, else `~/.claw/` |
 | User settings (theme, provider, …) | `~/.claw/settings.json` (mode 0600) |
+| Account sign-ins (OpenCode) | `~/.claw/credentials.json` (mode 0600). `api/src/providers/opencode.rs` runs the OAuth device flow and reads the token per request; refresh tokens work once, so refreshes hold `credentials.lock` across claw processes |
 | Prompt history | `~/.claw/history.jsonl` |
 | Auto memory | `~/.claw/projects/<project path, non-alphanumerics → ->/memory/` (`$CLAW_CONFIG_HOME/projects/…` when set), Claude Code's format but claw's own folder (`MEMORY.md` index + one file per memory) |
 | Sessions | `.claw/sessions/` in the workspace (JSONL, resumable with `--resume`) |

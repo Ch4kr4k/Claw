@@ -39,6 +39,7 @@ pub use providers::openai_compat::{
     model_requires_reasoning_content_in_history, translate_message, OpenAiCompatClient,
     OpenAiCompatConfig,
 };
+pub use providers::opencode;
 pub use providers::{
     detect_provider_kind, max_tokens_for_model, max_tokens_for_model_with_override,
     model_family_identity_for, model_family_identity_for_kind, model_token_limit,
@@ -73,4 +74,12 @@ pub(crate) fn report_prompt_progress(done: u64, total: u64) {
     if let Some(hook) = PROMPT_PROGRESS_HOOK.get() {
         hook(done, total);
     }
+}
+
+/// Held by tests that change the environment, such as `CLAW_CONFIG_HOME`.
+#[cfg(test)]
+pub(crate) fn test_env_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }

@@ -31,6 +31,7 @@ mod live_engine;
 mod live_reports;
 mod live_session;
 mod live_turn;
+mod menus;
 mod permission_prompt;
 mod provider_client;
 mod provider_recovery;
@@ -46,6 +47,7 @@ mod repl_commands;
 mod setup_wizard;
 mod step_stats;
 mod term_image;
+mod usage_graph;
 
 use std::collections::BTreeSet;
 use std::env;
@@ -1096,6 +1098,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let (args, cwd) = split_global_cwd_args(&args)?;
     apply_global_cwd(cwd)?;
+    let terminal = !json_mode && io::stdin().is_terminal() && io::stdout().is_terminal();
+    if terminal {
+        runtime::hold_untrusted_warnings();
+    }
     apply_saved_provider_credentials();
     // `Agent` sub-agents run on the engine, with this session's provider
     // setup (thinking budget, fallbacks).
@@ -1104,7 +1110,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             live_engine::engine_provider(model, agent_id).map_err(|error| error.to_string())
         },
     ))));
-    match parse_args(&args)? {
+    let parsed = parse_args(&args);
+    let opens_repl = terminal && matches!(parsed, Ok(CliAction::Repl { .. }));
+    runtime::release_untrusted_warnings(!opens_repl);
+    let action = if opens_repl && ask_about_untrusted_files()? {
+        // The project's settings count from here on, for the model as well.
+        apply_saved_provider_credentials();
+        parse_args(&args)?
+    } else {
+        parsed?
+    };
+    match action {
         CliAction::DumpManifests {
             output_format,
             manifests_dir,

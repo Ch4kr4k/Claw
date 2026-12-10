@@ -130,7 +130,7 @@ fn format_age(secs: u64) -> String {
 
 /// Every session file claw knows of, with its workspace folder; only
 /// `only`'s when given.
-fn session_files(only: Option<&Path>) -> Vec<(String, PathBuf)> {
+pub fn session_files(only: Option<&Path>) -> Vec<(String, PathBuf)> {
     let home = runtime::default_config_home();
     let mut workspaces = BTreeSet::new();
     if let Ok(cwd) = std::env::current_dir() {

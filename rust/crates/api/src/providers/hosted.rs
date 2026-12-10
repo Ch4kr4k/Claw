@@ -48,6 +48,21 @@ const OPENAI_MAX_REQUEST_BODY_BYTES: usize = 104_857_600;
 
 pub const HOSTED_OPENAI_PROVIDERS: &[HostedOpenAiProvider] = &[
     HostedOpenAiProvider {
+        id: "opencode",
+        label: "OpenCode",
+        bare_model_prefixes: &[],
+        config: OpenAiCompatConfig {
+            provider_name: "OpenCode",
+            api_key_env: super::opencode::API_KEY_ENV,
+            base_url_env: "OPENCODE_BASE_URL",
+            default_base_url: "https://opencode.ai/inference/openai/v1",
+            max_request_body_bytes: OPENAI_MAX_REQUEST_BODY_BYTES,
+        },
+        credential_env_vars: &[super::opencode::API_KEY_ENV],
+        default_max_output_tokens: 8_192,
+        base_url_note: None,
+    },
+    HostedOpenAiProvider {
         id: "zai",
         label: "Z.ai (GLM)",
         bare_model_prefixes: &["glm-"],
@@ -158,7 +173,7 @@ pub const HOSTED_OPENAI_PROVIDERS: &[HostedOpenAiProvider] = &[
 
 /// Built-in providers, then the ones from `customProviders` in settings,
 /// then the models.dev catalog's OpenAI-compatible providers (opencode's
-/// list: OpenCode Zen, Fireworks, Chutes, Moonshot, …). The catalog is only
+/// list: Fireworks, Chutes, Moonshot, …). The catalog is only
 /// loaded when iteration gets that far.
 pub fn all_hosted_providers() -> impl Iterator<Item = &'static HostedOpenAiProvider> {
     HOSTED_OPENAI_PROVIDERS
@@ -325,7 +340,18 @@ pub fn custom_api_key(env: &str) -> Option<String> {
     custom().keys.get(env).cloned()
 }
 
+/// OpenCode's app calls the Go plan's models `opencode-go/…`; here they are
+/// `opencode/…` like the rest, and the old name still works.
+fn same_provider(id: &str) -> &str {
+    if id.eq_ignore_ascii_case("opencode-go") {
+        "opencode"
+    } else {
+        id
+    }
+}
+
 fn hosted_builtin(id: &str) -> Option<&'static HostedOpenAiProvider> {
+    let id = same_provider(id);
     HOSTED_OPENAI_PROVIDERS
         .iter()
         .find(|provider| provider.id.eq_ignore_ascii_case(id))
@@ -334,6 +360,7 @@ fn hosted_builtin(id: &str) -> Option<&'static HostedOpenAiProvider> {
 /// The provider saved as `provider.kind` = `id`.
 #[must_use]
 pub fn hosted_openai_provider(id: &str) -> Option<&'static HostedOpenAiProvider> {
+    let id = same_provider(id);
     if RESERVED_PREFIXES.contains(&id.to_ascii_lowercase().as_str()) {
         return None;
     }
@@ -345,17 +372,10 @@ pub fn hosted_openai_provider(id: &str) -> Option<&'static HostedOpenAiProvider>
 #[must_use]
 pub fn hosted_openai_provider_for_model(model: &str) -> Option<&'static HostedOpenAiProvider> {
     let lowered = model.trim().to_ascii_lowercase();
-    let reserved = lowered
+    if let Some(provider) = lowered
         .split_once('/')
-        .is_none_or(|(prefix, _)| RESERVED_PREFIXES.contains(&prefix));
-    if let Some(provider) = all_hosted_providers()
-        .take_while(|_| !reserved)
-        .find(|provider| {
-            lowered
-                .strip_prefix(provider.id)
-                .and_then(|rest| rest.strip_prefix('/'))
-                .is_some_and(|rest| !rest.is_empty())
-        })
+        .filter(|(_, rest)| !rest.is_empty())
+        .and_then(|(prefix, _)| hosted_openai_provider(prefix))
     {
         return Some(provider);
     }
@@ -623,6 +643,8 @@ mod tests {
         assert_eq!(id("gemini/gemini-2.5-pro"), Some("gemini"));
         assert_eq!(id("groq/llama-3.3-70b-versatile"), Some("groq"));
         assert_eq!(id("mistral/mistral-large-latest"), Some("mistral"));
+        assert_eq!(id("opencode/glm-5.3"), Some("opencode"));
+        assert_eq!(id("opencode-go/kimi-k3"), Some("opencode"));
         assert_eq!(id("zai/"), None);
         assert_eq!(id("local/glm-4.6"), None);
         assert_eq!(id("openai/gpt-4.1"), None);

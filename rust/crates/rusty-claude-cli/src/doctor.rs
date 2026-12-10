@@ -449,7 +449,10 @@ pub(crate) fn saved_provider_env(
 
 /// Run the interactive setup wizard to configure provider, API key, and model.
 pub(crate) fn run_setup() -> Result<(), Box<dyn std::error::Error>> {
-    setup_wizard::run_setup_wizard()
+    if let Some(model) = setup_wizard::run_setup_wizard()? {
+        println!("  Start claw to use {model}.\n");
+    }
+    Ok(())
 }
 
 /// Starts a minimal Model Context Protocol server that exposes claw's

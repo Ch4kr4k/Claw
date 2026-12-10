@@ -5927,6 +5927,7 @@ name = "rusty-claude-cli"
 version = "0.1.3"
 dependencies = [
  "api",
+ "chrono",
  "claw-engine",
  "commands",
  "crossterm",
