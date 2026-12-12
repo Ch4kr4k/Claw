@@ -490,7 +490,7 @@ pub(crate) fn print_help_topic(
 }
 
 pub(crate) fn acp_status_message() -> &'static str {
-    "`claw acp serve` runs claw as an Agent Client Protocol agent (version 1) on stdin/stdout, one session per process: point an editor such as Zed at it. Supported: prompts with text and files, streamed replies and thinking, tool calls, permission requests, cancel. Not yet: loading sessions, modes, images in prompts."
+    "`claw acp serve` runs claw as an Agent Client Protocol agent (version 1) on stdin/stdout, one session per process: point an editor such as Zed at it. Supported: prompts with text, files and images, streamed replies and thinking, tool calls, permission requests, cancel, reopening a session, the editor's MCP servers. Not yet: modes, the editor's file system and terminals."
 }
 
 pub(crate) fn acp_status_json() -> serde_json::Value {

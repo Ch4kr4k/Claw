@@ -340,6 +340,40 @@ impl Default for RuntimePermissionRuleConfig {
     }
 }
 
+/// MCP servers this process was given outside the config files: the ones an
+/// editor names in ACP's `session/new` (see [`set_session_mcp_servers`]).
+static SESSION_MCP_SERVERS: std::sync::Mutex<BTreeMap<String, McpServerConfig>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// MCP servers to add to every config this process loads from now on. A
+/// server of the same name in claw's own config files wins.
+pub fn set_session_mcp_servers(servers: BTreeMap<String, McpServerConfig>) {
+    *SESSION_MCP_SERVERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = servers;
+}
+
+fn add_session_mcp_servers(mcp: &mut McpConfigCollection) {
+    let servers = SESSION_MCP_SERVERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    for (name, config) in servers {
+        if mcp.servers.contains_key(&name) {
+            continue;
+        }
+        mcp.total_configured += 1;
+        mcp.servers.insert(
+            name,
+            ScopedMcpServerConfig {
+                required: false,
+                scope: ConfigSource::Local,
+                config,
+            },
+        );
+    }
+}
+
 /// Collection of configured MCP servers after scope-aware merging.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct McpConfigCollection {
@@ -693,6 +727,7 @@ impl ConfigLoader {
         for warning in &all_warnings {
             emit_config_warning_once(&warning.to_string());
         }
+        add_session_mcp_servers(&mut mcp);
 
         build_runtime_config(merged, loaded_entries, mcp)
     }
@@ -731,6 +766,7 @@ impl ConfigLoader {
             loaded_entries.push(entry);
         }
 
+        add_session_mcp_servers(&mut mcp);
         let config = build_runtime_config(merged, loaded_entries, mcp)?;
         Ok((config, all_warnings))
     }

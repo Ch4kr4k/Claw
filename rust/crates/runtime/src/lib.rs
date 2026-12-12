@@ -99,7 +99,7 @@ pub use bash::{
 pub use bootstrap::{BootstrapPhase, BootstrapPlan};
 pub use branch_lock::{detect_branch_lock_collisions, BranchLockCollision, BranchLockIntent};
 pub use child_wait::{
-    output_or_stop, own_process_group, run_child, wait_or_stop, ChildEnd, ChildRun,
+    output_or_stop, own_process_group, run_child, unless_stopped, wait_or_stop, ChildEnd, ChildRun,
 };
 pub use compact::{
     compact_session, compact_session_with, estimate_session_tokens, format_compact_summary,
@@ -110,8 +110,8 @@ pub use config::{
     claude_config_home, clear_user_provider_settings, default_config_home, hold_untrusted_warnings,
     read_user_setting, read_user_setting_value, release_untrusted_warnings,
     save_user_provider_settings, save_user_setting, save_user_setting_value,
-    suppress_config_warnings_for_json_mode, ApiTimeoutConfig, ConfigEntry, ConfigError,
-    ConfigFileReport, ConfigFileStatus, ConfigInspection, ConfigLoader, ConfigSource,
+    set_session_mcp_servers, suppress_config_warnings_for_json_mode, ApiTimeoutConfig, ConfigEntry,
+    ConfigError, ConfigFileReport, ConfigFileStatus, ConfigInspection, ConfigLoader, ConfigSource,
     McpConfigCollection, McpInvalidServerConfig, McpManagedProxyServerConfig, McpOAuthConfig,
     McpRemoteServerConfig, McpSdkServerConfig, McpServerConfig, McpStdioServerConfig, McpTransport,
     McpWebSocketServerConfig, OAuthConfig, ProviderFallbackConfig, ResolvedPermissionMode,

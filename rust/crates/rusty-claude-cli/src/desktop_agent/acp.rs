@@ -107,18 +107,30 @@ fn initialize_result(requested: Option<u64>) -> Value {
     json!({
         "protocolVersion": requested.filter(|v| *v == PROTOCOL_VERSION).unwrap_or(PROTOCOL_VERSION),
         "agentCapabilities": {
-            "loadSession": false,
-            "promptCapabilities": {"image": false, "audio": false, "embeddedContext": true},
-            "mcpCapabilities": {"http": false, "sse": false},
+            "loadSession": true,
+            "promptCapabilities": {"image": true, "audio": false, "embeddedContext": true},
+            "mcpCapabilities": {"http": true, "sse": false},
         },
         "agentInfo": {"name": "claw", "title": "claw", "version": crate::VERSION},
         "authMethods": [],
     })
 }
 
-/// Answers `initialize` and waits for `session/new`; returns its request id
-/// and working directory. `None` when stdin closes first.
-pub(super) fn handshake() -> Option<(Value, PathBuf)> {
+/// What the editor asked for before claw starts: a new session or an
+/// earlier one to load, in `cwd`.
+pub(super) struct Opening {
+    /// The `session/new` or `session/load` request, answered once claw is
+    /// ready.
+    pub request: Value,
+    pub cwd: PathBuf,
+    /// The session `session/load` names; `None` for `session/new`.
+    pub load: Option<String>,
+}
+
+/// Answers `initialize` and waits for `session/new` or `session/load`. The
+/// editor's MCP servers are handed to claw's config here, before it is
+/// read. `None` when stdin closes first.
+pub(super) fn handshake() -> Option<Opening> {
     for line in io::stdin().lock().lines() {
         let Ok(line) = line else { return None };
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -130,23 +142,46 @@ pub(super) fn handshake() -> Option<(Value, PathBuf)> {
         let Some(id) = message.get("id").cloned() else {
             continue;
         };
-        match message.get("method").and_then(Value::as_str) {
+        let method = message.get("method").and_then(Value::as_str);
+        match method {
             Some("initialize") => {
                 let requested = message
                     .pointer("/params/protocolVersion")
                     .and_then(Value::as_u64);
                 respond(&id, initialize_result(requested));
             }
-            Some("session/new") => {
+            Some(method @ ("session/new" | "session/load")) => {
                 let cwd = message
                     .pointer("/params/cwd")
                     .and_then(Value::as_str)
                     .map(PathBuf::from)
                     .filter(|cwd| cwd.is_absolute());
-                match cwd {
-                    Some(cwd) => return Some((id, cwd)),
-                    None => respond_error(&id, -32602, "session/new needs an absolute cwd"),
-                }
+                let Some(cwd) = cwd else {
+                    respond_error(&id, -32602, &format!("{method} needs an absolute cwd"));
+                    continue;
+                };
+                let load = if method == "session/load" {
+                    match message.pointer("/params/sessionId").and_then(Value::as_str) {
+                        Some(session) => Some(session.to_string()),
+                        None => {
+                            respond_error(&id, -32602, "session/load needs a sessionId");
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+                let servers = message
+                    .pointer("/params/mcpServers")
+                    .and_then(Value::as_array)
+                    .map(|servers| mcp_servers(servers))
+                    .unwrap_or_default();
+                runtime::set_session_mcp_servers(servers);
+                return Some(Opening {
+                    request: id,
+                    cwd,
+                    load,
+                });
             }
             Some(_) => respond_error(&id, -32600, "create a session first (session/new)"),
             None => {}
@@ -155,10 +190,140 @@ pub(super) fn handshake() -> Option<(Value, PathBuf)> {
     None
 }
 
+/// The editor's MCP servers as claw's config has them: stdio ones and,
+/// since claw advertises `mcpCapabilities.http`, HTTP ones. Others are
+/// skipped.
+fn mcp_servers(servers: &[Value]) -> std::collections::BTreeMap<String, runtime::McpServerConfig> {
+    let pairs = |value: Option<&Value>| -> std::collections::BTreeMap<String, String> {
+        value
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        Some((
+                            item.get("name")?.as_str()?.to_string(),
+                            item.get("value")?.as_str()?.to_string(),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut out = std::collections::BTreeMap::new();
+    for server in servers {
+        let Some(name) = server.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let config = match server.get("type").and_then(Value::as_str) {
+            None | Some("stdio") => {
+                let Some(command) = server.get("command").and_then(Value::as_str) else {
+                    continue;
+                };
+                runtime::McpServerConfig::Stdio(runtime::McpStdioServerConfig {
+                    command: command.to_string(),
+                    args: server
+                        .get("args")
+                        .and_then(Value::as_array)
+                        .map(|args| {
+                            args.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    env: pairs(server.get("env")),
+                    tool_call_timeout_ms: None,
+                })
+            }
+            Some("http") => {
+                let Some(url) = server.get("url").and_then(Value::as_str) else {
+                    continue;
+                };
+                runtime::McpServerConfig::Http(runtime::McpRemoteServerConfig {
+                    url: url.to_string(),
+                    headers: pairs(server.get("headers")),
+                    headers_helper: None,
+                    oauth: None,
+                })
+            }
+            Some(_) => continue,
+        };
+        out.insert(name.to_string(), config);
+    }
+    out
+}
+
 /// Answers `session/new` once claw's session exists.
 pub(super) fn session_created(request: &Value, session_id: &str) {
     session_id.clone_into(&mut lock(&SESSION_ID));
     respond(request, json!({"sessionId": session_id}));
+}
+
+/// Answers `session/load`: the conversation so far is sent again as
+/// updates (prompts, replies, tool calls with their results), then the
+/// request is answered.
+pub(super) fn session_loaded(
+    request: &Value,
+    session_id: &str,
+    messages: &[runtime::ConversationMessage],
+) {
+    session_id.clone_into(&mut lock(&SESSION_ID));
+    for message in messages {
+        for update_value in replay(message) {
+            update(update_value);
+        }
+    }
+    respond(request, json!({}));
+}
+
+/// Answers a `session/load` that could not be done.
+pub(super) fn session_load_failed(request: &Value, session_id: &str, error: &str) {
+    send(&json!({"jsonrpc": "2.0", "id": request, "error": {
+        "code": -32002,
+        "message": format!("could not load session {session_id}: {error}"),
+        "data": {"sessionId": session_id},
+    }}));
+}
+
+/// The updates that show one saved message again.
+fn replay(message: &runtime::ConversationMessage) -> Vec<Value> {
+    use runtime::{ContentBlock, MessageRole};
+    let user = message.role == MessageRole::User;
+    let mut updates = Vec::new();
+    for block in &message.blocks {
+        match block {
+            ContentBlock::Text { text } if text.trim().is_empty() => {}
+            ContentBlock::Text { text } => updates.push(json!({
+                "sessionUpdate": if user { "user_message_chunk" } else { "agent_message_chunk" },
+                "content": {"type": "text", "text": text},
+            })),
+            ContentBlock::ToolUse { id, name, input } => {
+                let input: Value = serde_json::from_str(input).unwrap_or(Value::Null);
+                updates.push(json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": id,
+                    "title": tool_title(name, &input),
+                    "kind": tool_kind(name),
+                    "status": "completed",
+                    "rawInput": input,
+                }));
+            }
+            ContentBlock::ToolResult {
+                tool_use_id,
+                output,
+                is_error,
+                ..
+            } => updates.push(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": tool_use_id,
+                "status": if *is_error { "failed" } else { "completed" },
+                "content": [{"type": "content", "content": {"type": "text", "text": output}}],
+            })),
+            ContentBlock::Thinking { .. } | ContentBlock::Image { .. } => {}
+        }
+    }
+    updates
 }
 
 /// The prompt's content as the text claw sends the model: text as it is,
@@ -170,6 +335,12 @@ fn prompt_text(blocks: &[Value]) -> String {
         match field("type") {
             "text" => parts.push(field("text").to_string()),
             "resource_link" => parts.push(format!("[file: {}]", file_path(field("uri")))),
+            // Saved to a private file and attached the way the desktop app
+            // attaches pictures (`[Attached file: …]`).
+            "image" => match save_image(field("data"), field("mimeType")) {
+                Ok(path) => parts.push(format!("[Attached file: {}]", path.display())),
+                Err(error) => parts.push(format!("[an image could not be attached: {error}]")),
+            },
             "resource" => {
                 let resource = block.get("resource").cloned().unwrap_or_default();
                 let uri = resource
@@ -189,6 +360,62 @@ fn prompt_text(blocks: &[Value]) -> String {
         }
     }
     parts.join("\n\n")
+}
+
+/// Where this process keeps the pictures the editor sent; removed when it
+/// exits (see [`remove_images`]).
+fn image_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("claw-acp-images-{}", std::process::id()))
+}
+
+fn save_image(data: &str, mime_type: &str) -> Result<PathBuf, String> {
+    let bytes = base64_decode(data).ok_or("it is not valid base64")?;
+    let ext = match mime_type {
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => "png",
+    };
+    let dir = image_dir();
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&dir).map_err(|error| error.to_string())?;
+    let path = dir.join(format!(
+        "image-{}.{ext}",
+        NEXT_CALL.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
+    Ok(path)
+}
+
+pub(super) fn remove_images() {
+    let _ = std::fs::remove_dir_all(image_dir());
+}
+
+fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut buffer, mut bits) = (0u32, 0u32);
+    for byte in text.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b'\n' | b'\r' | b' ' => continue,
+            _ => return None,
+        };
+        buffer = (buffer << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
 }
 
 fn file_path(uri: &str) -> &str {
@@ -491,15 +718,82 @@ mod tests {
 
     #[test]
     fn prompt_blocks_become_one_text() {
+        // A PNG signature, base64.
+        let png = "iVBORw0KGgo=";
         let text = prompt_text(&[
             json!({"type": "text", "text": "fix this"}),
             json!({"type": "resource_link", "uri": "file:///w/a.rs", "name": "a.rs"}),
             json!({"type": "resource", "resource": {"uri": "file:///w/b.rs", "text": "fn b() {}\n"}}),
-            json!({"type": "image", "data": "", "mimeType": "image/png"}),
+            json!({"type": "image", "data": png, "mimeType": "image/png"}),
         ]);
+        let (head, image) = text.rsplit_once("\n\n").unwrap();
         assert_eq!(
-            text,
+            head,
             "fix this\n\n[file: /w/a.rs]\n\n[file: /w/b.rs]\n```\nfn b() {}\n```"
+        );
+        // The picture is saved and attached as the desktop app attaches one.
+        let path = image
+            .strip_prefix("[Attached file: ")
+            .and_then(|rest| rest.strip_suffix(']'))
+            .expect(image);
+        assert_eq!(
+            std::fs::read(path).unwrap(),
+            [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
+        );
+        super::remove_images();
+        assert!(!std::path::Path::new(path).exists());
+    }
+
+    #[test]
+    fn base64_decodes_what_editors_send() {
+        assert_eq!(super::base64_decode("aGVsbG8=").unwrap(), b"hello");
+        assert_eq!(
+            super::base64_decode("aGVsbG8gd29ybGQ").unwrap(),
+            b"hello world"
+        );
+        assert!(super::base64_decode("not*base64").is_none());
+    }
+
+    #[test]
+    fn editor_mcp_servers_become_claws() {
+        let servers = super::mcp_servers(&[
+            json!({"name": "fs", "command": "/bin/mcp-fs", "args": ["--root", "/w"], "env": [{"name": "A", "value": "1"}]}),
+            json!({"type": "http", "name": "web", "url": "https://x/mcp", "headers": []}),
+            json!({"type": "sse", "name": "old", "url": "https://y"}),
+            json!({"name": "broken"}),
+        ]);
+        assert_eq!(servers.keys().collect::<Vec<_>>(), ["fs", "web"]);
+        match &servers["fs"] {
+            runtime::McpServerConfig::Stdio(stdio) => {
+                assert_eq!(stdio.args, ["--root", "/w"]);
+                assert_eq!(stdio.env["A"], "1");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_saved_conversation_replays_as_updates() {
+        use runtime::{ContentBlock, ConversationMessage};
+        let user = ConversationMessage::user_text("fix it".to_string());
+        let assistant = ConversationMessage::assistant(vec![
+            ContentBlock::Text {
+                text: "on it".to_string(),
+            },
+            ContentBlock::ToolUse {
+                id: "t1".to_string(),
+                name: "bash".to_string(),
+                input: r#"{"command":"ls"}"#.to_string(),
+            },
+        ]);
+        let kinds: Vec<_> = [user, assistant]
+            .iter()
+            .flat_map(super::replay)
+            .map(|u| u["sessionUpdate"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            kinds,
+            ["user_message_chunk", "agent_message_chunk", "tool_call"]
         );
     }
 

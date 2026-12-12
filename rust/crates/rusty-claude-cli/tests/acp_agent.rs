@@ -153,7 +153,11 @@ fn an_editor_runs_claw_over_acp() {
     );
     let result = &init.last().unwrap()["result"];
     assert_eq!(result["protocolVersion"], 1);
-    assert_eq!(result["agentCapabilities"]["loadSession"], false);
+    assert_eq!(result["agentCapabilities"]["loadSession"], true);
+    assert_eq!(
+        result["agentCapabilities"]["promptCapabilities"]["image"],
+        true
+    );
 
     let new = editor.request(
         "session/new",
@@ -216,6 +220,45 @@ fn an_editor_runs_claw_over_acp() {
         "",
     );
     assert_eq!(wrong.last().unwrap()["error"]["code"], -32002);
+    drop(editor);
+
+    // Reopening the thread: a new process loads the session and replays it.
+    let mut editor = Editor::start(&root, &server.base_url());
+    editor.request("initialize", json!({"protocolVersion": 1}), "");
+    let loaded = editor.request(
+        "session/load",
+        json!({"sessionId": session, "cwd": workspace, "mcpServers": []}),
+        "",
+    );
+    assert_eq!(loaded.last().unwrap()["result"], json!({}), "{loaded:#?}");
+    let prompts: Vec<_> = updates(&loaded, "user_message_chunk")
+        .iter()
+        .filter_map(|u| u["content"]["text"].as_str())
+        .collect();
+    assert!(
+        prompts.iter().any(|text| text.contains("streaming_text")),
+        "{loaded:#?}"
+    );
+    assert!(!updates(&loaded, "agent_message_chunk").is_empty());
+    assert_eq!(updates(&loaded, "tool_call").len(), 1, "{loaded:#?}");
+    // The loaded session takes prompts.
+    let turn = editor.request("session/prompt", prompt("streaming_text"), "deny");
+    assert_eq!(turn.last().unwrap()["result"]["stopReason"], "end_turn");
+    drop(editor);
+
+    // A session claw does not have is refused.
+    let mut editor = Editor::start(&root, &server.base_url());
+    editor.request("initialize", json!({"protocolVersion": 1}), "");
+    let missing = editor.request(
+        "session/load",
+        json!({"sessionId": "session-that-does-not-exist", "cwd": workspace, "mcpServers": []}),
+        "",
+    );
+    assert_eq!(
+        missing.last().unwrap()["error"]["code"],
+        -32002,
+        "{missing:#?}"
+    );
     drop(editor);
     let _ = fs::remove_dir_all(&root);
 }

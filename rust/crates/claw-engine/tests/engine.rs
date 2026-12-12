@@ -1087,6 +1087,44 @@ fn a_subagent_compacts_when_its_context_is_full_and_goes_on() {
 }
 
 #[test]
+fn infinity_does_not_compact_when_claw_pauses_for_its_own() {
+    // Replies report 160k tokens of a 200k window: past Infinity's 3/4
+    // mark, short of claw's pause. Infinity's summary would be thrown away;
+    // its compaction thread would also wait for a model this script does not
+    // play, so a regression hangs: the turn runs on a thread with a limit.
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let step = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counter = Arc::clone(&step);
+        let (mut config, _) = config(PermissionMode::ReadOnly, move |_| {
+            match counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+                0 => counted(call("glob_search", json!({ "pattern": "*.none" })), 160_000),
+                _ => counted(text("done"), 160_100),
+            }
+        });
+        config.compact_at = Some(190_000);
+        let mut compacting = false;
+        let outcome = Engine::new(config)
+            .run_turn_blocking(&[], "go", TurnControl::default(), |event| {
+                if let EngineEvent::Agent {
+                    event: claw_engine::AgentEvent::Info { text },
+                    ..
+                } = event
+                {
+                    compacting |= text.contains("Auto-compaction");
+                }
+            })
+            .expect("turn");
+        let _ = done.send((compacting, outcome.summary.final_text));
+    });
+    let (compacting, text) = finished
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the turn ended (it hangs when Infinity compacts)");
+    assert!(!compacting);
+    assert_eq!(text, "done");
+}
+
+#[test]
 fn a_pause_keeps_the_result_of_a_slow_tool() {
     let (mut config, requests) = config(PermissionMode::DangerFullAccess, |_| {
         counted(

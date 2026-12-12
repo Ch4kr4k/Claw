@@ -760,14 +760,20 @@ pub(crate) fn run_grep_search(input: GrepSearchInput) -> Result<String, String> 
     to_pretty_json(grep_search_in_workspace(&input, &workspace).map_err(io_to_string)?)
 }
 
-#[allow(clippy::needless_pass_by_value)]
+/// Esc returns at once from a fetch or search; the request runs out its
+/// own timeout in the background and its answer is dropped.
+const STOPPED: &str = "stopped by the user";
+
 pub(crate) fn run_web_fetch(input: WebFetchInput) -> Result<String, String> {
-    to_pretty_json(execute_web_fetch(&input)?)
+    let output = runtime::unless_stopped(move || execute_web_fetch(&input))
+        .ok_or_else(|| STOPPED.to_string())??;
+    to_pretty_json(output)
 }
 
-#[allow(clippy::needless_pass_by_value)]
 pub(crate) fn run_web_search(input: WebSearchInput) -> Result<String, String> {
-    to_pretty_json(execute_web_search(&input)?)
+    let output = runtime::unless_stopped(move || execute_web_search(&input))
+        .ok_or_else(|| STOPPED.to_string())??;
+    to_pretty_json(output)
 }
 
 pub(crate) fn run_todo_write(input: TodoWriteInput) -> Result<String, String> {

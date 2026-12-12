@@ -464,25 +464,29 @@ fn spawn_command_reader(commands: mpsc::Sender<Command>, replies: mpsc::Sender<R
 }
 
 /// `claw acp serve`: the agent for an editor, over the Agent Client
-/// Protocol, in the directory the editor's `session/new` names.
+/// Protocol, in the directory the editor's `session/new` or `session/load`
+/// names.
 pub(crate) fn run_acp(
     model: String,
     allowed_tools: Option<AllowedToolSet>,
     permission_mode: PermissionMode,
 ) -> Result<(), Box<dyn std::error::Error>> {
     acp::take_stdout()?;
-    let Some((request, cwd)) = acp::handshake() else {
+    let Some(opening) = acp::handshake() else {
         return Ok(());
     };
-    std::env::set_current_dir(&cwd)?;
-    run_with(
+    std::env::set_current_dir(&opening.cwd)?;
+    let resume = opening.load.clone();
+    let result = run_with(
         model,
         allowed_tools,
         permission_mode,
-        None,
+        resume,
         false,
-        Some(request),
-    )
+        Some(opening),
+    );
+    acp::remove_images();
+    result
 }
 
 /// Runs the agent until stdin closes.
@@ -503,15 +507,16 @@ pub(crate) fn run(
     )
 }
 
-/// [`run`]; with `acp_session`, the `session/new` request to answer once
-/// the session exists, and the editor's protocol in place of the app's.
+/// [`run`]; with `acp_session`, the editor's `session/new` or
+/// `session/load` to answer once the session exists, and the editor's
+/// protocol in place of the app's.
 fn run_with(
     model: String,
     allowed_tools: Option<AllowedToolSet>,
     permission_mode: PermissionMode,
     resume: Option<String>,
     incognito: bool,
-    acp_session: Option<Value>,
+    acp_session: Option<acp::Opening>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     ACTIVE.store(true, Ordering::Relaxed);
     INCOGNITO.store(incognito, Ordering::Relaxed);
@@ -526,7 +531,15 @@ fn run_with(
     }
     if let Some(session) = resume {
         let fresh = cli.session.path.clone();
-        cli.resume_session(Some(session))?;
+        if let Err(error) = cli.resume_session(Some(session.clone())) {
+            // The editor asked for a session claw does not have here.
+            if let Some(opening) = &acp_session {
+                acp::session_load_failed(&opening.request, &session, &error.to_string());
+                let _ = std::fs::remove_file(&fresh);
+                return Ok(());
+            }
+            return Err(error);
+        }
         // LiveCli::new saved an empty session; resuming made it unused.
         if cli.session.path != fresh {
             let _ = std::fs::remove_file(&fresh);
@@ -554,8 +567,16 @@ fn run_with(
     *REPLIES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reply_rx);
-    if let Some(request) = &acp_session {
-        acp::session_created(request, &cli.session.id);
+    if let Some(opening) = &acp_session {
+        if opening.load.is_some() {
+            acp::session_loaded(
+                &opening.request,
+                &cli.session.id,
+                &cli.runtime.session().messages,
+            );
+        } else {
+            acp::session_created(&opening.request, &cli.session.id);
+        }
         acp::spawn_reader(command_tx, reply_tx);
     } else {
         spawn_command_reader(command_tx, reply_tx);

@@ -62,8 +62,11 @@ Malformed ACP invocations, such as `claw acp start`, exit with code `1`. With
 
 ## Scope
 
-`serve` implements `initialize`, `session/new`, `session/prompt`,
+`serve` implements `initialize`, `session/new`, `session/load` (the
+conversation is replayed as updates), `session/prompt` (text, resource
+links, embedded text, images),
 `session/cancel`, `session/update` (message and thought chunks, `tool_call`,
 `tool_call_update`) and `session/request_permission`. Other methods answer
-`-32601`; a prompt for another session `-32002`. Not yet: `session/load`,
-modes, image prompts, the client's MCP servers, file system and terminals.
+`-32601`; a prompt for another session `-32002`. Not yet:
+modes, the client's file system and terminals. The client's stdio and
+HTTP MCP servers are added to claw's.

@@ -105,6 +105,29 @@ pub fn wait_or_stop(child: Child, timeout: Option<Duration>) -> io::Result<Outpu
     }
 }
 
+/// Runs `work` (a blocking network call, say) so that the turn running
+/// this tool can stop it: with a stop signal in scope, `work` runs on a
+/// thread of its own and `None` comes back as soon as the turn is stopped.
+/// `work` itself runs on to its own end (an HTTP request to its timeout) and
+/// its result is dropped; use it only for work without side effects.
+pub fn unless_stopped<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let Some(abort) = crate::current_turn_abort() else {
+        return Some(work());
+    };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(work());
+    });
+    loop {
+        match receiver.recv_timeout(POLL) {
+            Ok(value) => return Some(value),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if abort.is_aborted() => return None,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
 fn read_on_thread<R: Read + Send + 'static>(stream: Option<R>) -> Option<JoinHandle<Vec<u8>>> {
     stream.map(|mut stream| {
         std::thread::spawn(move || {
@@ -156,6 +179,29 @@ mod tests {
         .expect_err("stopped");
         stopper.join().unwrap();
         assert_eq!(error.kind(), ErrorKind::Interrupted);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn stoppable_work_returns_its_value_or_nothing_once_stopped() {
+        assert_eq!(super::unless_stopped(|| 7), Some(7));
+        let signal = crate::HookAbortSignal::new();
+        let _scope = crate::TurnAbortScope::enter(&signal);
+        assert_eq!(super::unless_stopped(|| 8), Some(8));
+        let stopper = {
+            let signal = signal.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                signal.abort();
+            })
+        };
+        let started = Instant::now();
+        let slow = super::unless_stopped(|| {
+            std::thread::sleep(Duration::from_secs(30));
+            9
+        });
+        stopper.join().unwrap();
+        assert_eq!(slow, None);
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 

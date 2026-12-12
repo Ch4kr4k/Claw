@@ -348,8 +348,9 @@ each. A single call goes through untouched.
   downloads, MCP tool calls (the server is reset, as after a timeout) and
   tools that run a program through `runtime::output_or_stop` /
   `run_child` (Diagnostics, REPL, CodeSearch's ripgrep, image and speech
-  generation) stop with it. Web fetches and searches run to their HTTP
-  timeout and their results are dropped.
+  generation) stop with it, and so do web fetches and searches
+  (`runtime::unless_stopped`; the request runs out its HTTP timeout in the
+  background and its answer is dropped).
 - Each turn builds a fresh engine. A turn waits for its `spawn_thread`
   children, so none is cut off, but none outlives the turn either; work that
   should go on in the background is a background `Agent`, which reports
@@ -357,8 +358,11 @@ each. A single call goes through untouched.
 - claw pauses a turn whose context reaches the auto-compaction threshold,
   compacts the session and runs the turn on (`claw_engine::pause`,
   `TurnOutcome::context_full`). Infinity's own compaction, at 3/4 of the
-  window the provider reports (200k assumed for `local/` models), only
-  changes its in-memory copy and is not kept.
+  window it is told, only changes the store's in-memory copy, which claw
+  does not keep; so while claw pauses, `ClawPrompt` tells Infinity a window
+  of 0, which turns it off (on a 200k model it fired first, at 150k, a
+  summary request thrown away). When pausing is off (it stopped helping),
+  Infinity's compaction stays on as the turn's last resort.
 - `Agent` sub-agents pause and compact the same way
   (`subagent::run_turn_with`), at most 8 times a turn; their summaries are
   written without a model request.

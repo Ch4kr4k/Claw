@@ -241,13 +241,15 @@ are the same as in the terminal. The editor shows the reply and thinking as
 they stream, each tool call with its result, and asks you before calls that
 need approval (Allow once, Always allow, Deny). Stop in the editor stops the
 turn as Esc does. Files you attach are passed as paths, or with their text
-when the editor sends it. Slash commands such as `/compact`, `/cost` or
-`/undo` typed as a prompt run as in the desktop app.
+when the editor sends it; pictures are attached as in the desktop app.
+Reopening an earlier thread loads its claw session and shows the
+conversation again. MCP servers configured in the editor (stdio and HTTP)
+are added to claw's own for that thread; one of claw's with the same name
+wins. Slash commands such as `/compact`, `/cost` or `/undo` typed as a
+prompt run as in the desktop app.
 
-Not supported yet: reopening an earlier thread (`session/load`), modes,
-images in the prompt, `AskUserQuestion` (the model decides and says so), the
-editor's own MCP servers (claw uses its own), and the editor's file system
-and terminals. `claw acp` (without `serve`) prints this status;
+Not supported yet: modes, `AskUserQuestion` (the model decides and says
+so), and the editor's file system and terminals. `claw acp` (without `serve`) prints this status;
 `--output-format json` gives it as JSON.
 
 ### Full-screen view
@@ -902,9 +904,8 @@ claw --permission-mode workspace-write -p "review src/ in parallel, one thread p
   agent, and interrupts a reply that is streaming.
 - Esc or Ctrl+C stops the turn and keeps what it did. Shell commands,
   sub-agents, downloads, MCP tool calls (the MCP server restarts),
-  Diagnostics, REPL, CodeSearch and image or speech generation stop with
-  it; a web fetch or search that has already started finishes in the
-  background and its result is dropped.
+  Diagnostics, REPL, CodeSearch, web fetches and searches, and image or
+  speech generation stop with it.
 - An `Agent` sub-agent whose context fills up compacts its own
   conversation and goes on, as the main turn does.
 - Permission prompts, hooks, checkpoints (`/undo`), `--resume` and

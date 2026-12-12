@@ -480,7 +480,20 @@ pub const THREAD_TOOLS: &[&str] = &[
 #[async_trait]
 impl ModelProvider for ClawPrompt {
     async fn list_models(&self) -> Result<Vec<ModelEntry>, BoxError> {
-        self.inner.list_models().await
+        let mut models = self.inner.list_models().await?;
+        if self.pause.is_some() {
+            // claw pauses the turn and compacts its own session, which is
+            // kept. Infinity's compaction, at 3/4 of the window it is told,
+            // only changes the store's copy, which claw does not keep; on a
+            // 200k model it came first (150k against claw's ~155k), a summary
+            // request whose result was thrown away. A window of 0 turns it
+            // off. Without a pause (claw's stopped helping) it stays, as the
+            // turn's last resort.
+            for model in &mut models {
+                model.context_window = 0;
+            }
+        }
+        Ok(models)
     }
 
     async fn invoke_model(
