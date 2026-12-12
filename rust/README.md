@@ -237,7 +237,7 @@ rust/
 ## Stats
 
 - **~124K lines** of Rust
-- **12 crates** in workspace
+- **14 crates** in workspace
 - **Binary name:** `claw`
 - **Default model:** `claude-opus-4-7`
 - **Default permissions:** `workspace-write`

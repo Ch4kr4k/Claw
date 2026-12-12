@@ -2,7 +2,7 @@
 
 ## OVERVIEW
 
-Virtual Cargo workspace (resolver 2, edition 2021) housing 12 crates that compose the `claw` CLI and supporting services.
+Virtual Cargo workspace (resolver 2, edition 2021) housing 14 crates that compose the `claw` CLI and supporting services.
 
 ## STRUCTURE
 

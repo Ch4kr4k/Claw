@@ -10,7 +10,7 @@ Claw Code: public Rust implementation of the `claw` CLI agent harness (Claude-Co
 ## STRUCTURE
 ```
 claw-code/
-├── rust/      # canonical Cargo workspace: 12 crates, `claw` binary
+├── rust/      # canonical Cargo workspace: 14 crates, `claw` binary
 ├── tests/     # Python unittest validation of scripts/ (stdlib unittest)
 ├── docs/      # g0XX gate verification maps + topic docs
 ├── scripts/   # fmt.sh, install-local.sh, dogfood-build.sh, roadmap/board helpers
