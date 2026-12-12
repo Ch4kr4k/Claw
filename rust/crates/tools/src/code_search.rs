@@ -750,7 +750,8 @@ fn rank_text(root: &Path, files: &[String], terms: &[String], limit: usize) -> V
 /// Fills `windows` from ripgrep; false when ripgrep is not available.
 fn ripgrep(root: &Path, terms: &[String], windows: &mut Windows) -> bool {
     for (id, term) in terms.iter().enumerate() {
-        let output = Command::new("rg")
+        let mut output = Command::new("rg");
+        output
             .args([
                 "--no-heading",
                 "-n",
@@ -767,7 +768,8 @@ fn ripgrep(root: &Path, terms: &[String], windows: &mut Windows) -> bool {
                 term,
             ])
             .current_dir(root)
-            .output();
+            .stdin(std::process::Stdio::null());
+        let output = runtime::output_or_stop(&mut output);
         let Ok(output) = output else { return false };
         for line in String::from_utf8_lossy(&output.stdout).lines().take(3000) {
             let mut parts = line.splitn(3, ':');
@@ -832,20 +834,21 @@ fn enclosing<'a>(index: &'a Index, file: &str, line: usize) -> Option<&'a Symbol
 
 /// Where `name` is called: each call site with the function it is in.
 fn callers(root: &Path, index: &Index, name: &str, limit: usize) -> Vec<Value> {
-    let Ok(output) = Command::new("rg")
-        .args([
-            "--no-heading",
-            "-n",
-            "-w",
-            "-F",
-            "--max-columns",
-            "300",
-            "-e",
-            name,
-        ])
-        .current_dir(root)
-        .output()
-    else {
+    let Ok(output) = runtime::output_or_stop(
+        Command::new("rg")
+            .args([
+                "--no-heading",
+                "-n",
+                "-w",
+                "-F",
+                "--max-columns",
+                "300",
+                "-e",
+                name,
+            ])
+            .current_dir(root)
+            .stdin(std::process::Stdio::null()),
+    ) else {
         return Vec::new();
     };
     let mut rows = Vec::new();

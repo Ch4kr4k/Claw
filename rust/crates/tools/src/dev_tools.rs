@@ -621,56 +621,32 @@ fn diagnostics(input: DiagnosticsInput) -> Result<String, String> {
 
 pub(crate) fn run_check(check: &Check, root: &Path, timeout: Duration) -> Value {
     let command_line = format!("{} {}", check.program, check.args.join(" "));
-    let child = Command::new(&check.program)
+    let mut command = Command::new(&check.program);
+    command
         .args(&check.args)
         .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match child {
-        Ok(child) => child,
+        .stderr(Stdio::piped());
+    let started = Instant::now();
+    // Esc ends the checker (and what it started, e.g. rustc under cargo).
+    let run = runtime::own_process_group(&mut command)
+        .spawn()
+        .and_then(|child| runtime::run_child(child, Some(timeout)));
+    let run = match run {
+        Ok(run) => run,
         Err(error) => {
             return json!({ "tool": check.tool, "kind": check.kind, "command": command_line, "ok": false, "output": format!("could not start: {error}") });
         }
     };
-    // Read both pipes on threads so a chatty checker cannot block on a full pipe.
-    let readers: Vec<_> = [
-        child
-            .stdout
-            .take()
-            .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-        child
-            .stderr
-            .take()
-            .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|mut stream| {
-        std::thread::spawn(move || {
-            let mut text = String::new();
-            let _ = std::io::Read::read_to_string(&mut stream, &mut text);
-            text
-        })
-    })
-    .collect();
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() > timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-            Err(_) => break None,
-        }
+    let status = match run.end {
+        runtime::ChildEnd::Exited(status) => Some(status),
+        _ => None,
     };
-    let output: String = readers
-        .into_iter()
-        .filter_map(|reader| reader.join().ok())
+    let output = [run.stdout, run.stderr]
+        .iter()
+        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+        .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
     let output = output.trim();
@@ -690,7 +666,8 @@ pub(crate) fn run_check(check: &Check, root: &Path, timeout: Duration) -> Value 
         "command": command_line,
         "ok": status.is_some_and(|status| status.success()),
         "exit_code": status.and_then(|status| status.code()),
-        "timed_out": status.is_none(),
+        "timed_out": run.end == runtime::ChildEnd::TimedOut,
+        "stopped": run.end == runtime::ChildEnd::Stopped,
         "seconds": started.elapsed().as_secs(),
         "output": shown,
     })

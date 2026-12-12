@@ -9,7 +9,7 @@ use std::fmt::{Display, Formatter};
 use crate::compact::{
     compact_session, compact_session_with, estimate_session_tokens, prune_old_tool_results,
     summary_transcript, truncate_large_tool_results, CompactionConfig, CompactionResult,
-    SUMMARY_SYSTEM_PROMPT,
+    SummaryWriter, SUMMARY_SYSTEM_PROMPT,
 };
 use crate::permissions::PermissionPolicy;
 use crate::session::{ContentBlock, ConversationMessage, MessageRole, Session};
@@ -245,101 +245,119 @@ where
         context_tokens: u32,
     ) -> Option<AutoCompactionEvent> {
         let threshold = self.auto_compaction_input_tokens_threshold;
-        if context_tokens < threshold {
-            return None;
-        }
-
-        // What the request spends outside the session (system prompt, tool
-        // definitions). The compacted session has to land well under the
-        // threshold: keeping a fixed 4 messages left a small window above
-        // it right after compacting (two file reads plus a ~13k prompt), so
-        // every step compacted again, the model saw only its last two calls
-        // plus the re-attached request, and started the task over.
-        let session_tokens =
-            u32::try_from(estimate_session_tokens(&self.session)).unwrap_or(u32::MAX);
-        let overhead = context_tokens.saturating_sub(session_tokens);
-        let target = overhead + threshold.saturating_sub(overhead) / 2;
-        let size = |session: &Session| {
-            overhead
-                .saturating_add(u32::try_from(estimate_session_tokens(session)).unwrap_or(u32::MAX))
-        };
-
-        // First the cheap step: clear old tool output. When that alone gets
-        // under the target, no messages are dropped and no summary is
-        // written (no extra request, nothing lost but stale output).
-        let mut pruned_session = self.session.clone();
-        let pruned = prune_old_tool_results(&mut pruned_session, 8);
-        if pruned > 0 && size(&pruned_session) <= target {
-            self.session = pruned_session;
-            return Some(AutoCompactionEvent {
-                removed_message_count: 0,
-                pruned_tool_results: pruned,
-            });
-        }
-
-        // When the prompt alone (nearly) fills the threshold no compaction
-        // gets under it: keep the usual 4 messages rather than strip the
-        // session bare.
-        let room = threshold.saturating_sub(overhead);
-        let schedule: &[usize] = if room >= threshold / 8 {
-            &[4, 2, 1]
-        } else {
-            &[4]
-        };
-        let mut compacted = None;
-        let mut kept = schedule[0];
-        for &preserve_recent_messages in schedule {
-            let result = compact_session(
-                &self.session,
-                CompactionConfig {
-                    preserve_recent_messages,
-                    max_estimated_tokens: 0,
-                },
-            );
-            if result.removed_message_count == 0 {
-                continue;
-            }
-            let fits = size(&result.compacted_session) <= target;
-            compacted = Some(result);
-            kept = preserve_recent_messages;
-            if fits {
-                break;
-            }
-        }
-        let mut result = compacted?;
-        // The cut is chosen; now let the model write the summary for it, if
-        // the client offers that (one request, only for the chosen cut).
         let api_client = &mut self.api_client;
-        let written = compact_session_with(
-            &self.session,
-            CompactionConfig {
-                preserve_recent_messages: kept,
-                max_estimated_tokens: 0,
-            },
+        auto_compact_session(
+            &mut self.session,
+            turn_request,
+            context_tokens,
+            threshold,
             &mut |previous, removed| {
                 api_client.summarize(
                     SUMMARY_SYSTEM_PROMPT,
                     &summary_transcript(previous, removed),
                 )
             },
-        );
-        if written.removed_message_count > 0 {
-            result = written;
-        }
-        if size(&result.compacted_session) > target {
-            // The kept messages hold large tool output: cut it to an even
-            // share of the room left (~4 characters per token).
-            let room_chars = target.saturating_sub(overhead) as usize * 4;
-            truncate_large_tool_results(&mut result.compacted_session, (room_chars / 2).max(2_000));
-        }
-
-        self.session = result.compacted_session;
-        keep_turn_request(&mut self.session, turn_request);
-        Some(AutoCompactionEvent {
-            removed_message_count: result.removed_message_count,
-            pruned_tool_results: 0,
-        })
+        )
     }
+}
+
+/// [`ConversationRuntime::auto_compact`] on a bare session, for turns that
+/// run without a runtime (`Agent` sub-agents): compacts `session` when
+/// `context_tokens` reached `threshold`, with the summary from `summarize`
+/// when it writes one (see [`compact_session_with`]).
+pub fn auto_compact_session(
+    session: &mut Session,
+    turn_request: &str,
+    context_tokens: u32,
+    threshold: u32,
+    summarize: &mut SummaryWriter<'_>,
+) -> Option<AutoCompactionEvent> {
+    if context_tokens < threshold {
+        return None;
+    }
+
+    // What the request spends outside the session (system prompt, tool
+    // definitions). The compacted session has to land well under the
+    // threshold: keeping a fixed 4 messages left a small window above
+    // it right after compacting (two file reads plus a ~13k prompt), so
+    // every step compacted again, the model saw only its last two calls
+    // plus the re-attached request, and started the task over.
+    let session_tokens = u32::try_from(estimate_session_tokens(session)).unwrap_or(u32::MAX);
+    let overhead = context_tokens.saturating_sub(session_tokens);
+    let target = overhead + threshold.saturating_sub(overhead) / 2;
+    let size = |session: &Session| {
+        overhead.saturating_add(u32::try_from(estimate_session_tokens(session)).unwrap_or(u32::MAX))
+    };
+
+    // First the cheap step: clear old tool output. When that alone gets
+    // under the target, no messages are dropped and no summary is
+    // written (no extra request, nothing lost but stale output).
+    let mut pruned_session = session.clone();
+    let pruned = prune_old_tool_results(&mut pruned_session, 8);
+    if pruned > 0 && size(&pruned_session) <= target {
+        *session = pruned_session;
+        return Some(AutoCompactionEvent {
+            removed_message_count: 0,
+            pruned_tool_results: pruned,
+        });
+    }
+
+    // When the prompt alone (nearly) fills the threshold no compaction
+    // gets under it: keep the usual 4 messages rather than strip the
+    // session bare.
+    let room = threshold.saturating_sub(overhead);
+    let schedule: &[usize] = if room >= threshold / 8 {
+        &[4, 2, 1]
+    } else {
+        &[4]
+    };
+    let mut compacted = None;
+    let mut kept = schedule[0];
+    for &preserve_recent_messages in schedule {
+        let result = compact_session(
+            &*session,
+            CompactionConfig {
+                preserve_recent_messages,
+                max_estimated_tokens: 0,
+            },
+        );
+        if result.removed_message_count == 0 {
+            continue;
+        }
+        let fits = size(&result.compacted_session) <= target;
+        compacted = Some(result);
+        kept = preserve_recent_messages;
+        if fits {
+            break;
+        }
+    }
+    let mut result = compacted?;
+    // The cut is chosen; now let the model write the summary for it, if
+    // the client offers that (one request, only for the chosen cut).
+    let written = compact_session_with(
+        session,
+        CompactionConfig {
+            preserve_recent_messages: kept,
+            max_estimated_tokens: 0,
+        },
+        summarize,
+    );
+    if written.removed_message_count > 0 {
+        result = written;
+    }
+    if size(&result.compacted_session) > target {
+        // The kept messages hold large tool output: cut it to an even
+        // share of the room left (~4 characters per token).
+        let room_chars = target.saturating_sub(overhead) as usize * 4;
+        truncate_large_tool_results(&mut result.compacted_session, (room_chars / 2).max(2_000));
+    }
+
+    *session = result.compacted_session;
+    keep_turn_request(session, turn_request);
+    Some(AutoCompactionEvent {
+        removed_message_count: result.removed_message_count,
+        pruned_tool_results: 0,
+    })
 }
 
 impl<C: ApiClient, T: ToolExecutor> ConversationRuntime<C, T> {

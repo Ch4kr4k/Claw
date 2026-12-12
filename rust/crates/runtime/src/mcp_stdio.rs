@@ -745,6 +745,9 @@ impl McpServerManager {
             })?;
 
         let timeout_ms = self.tool_call_timeout_ms(&route.server_name)?;
+        // Esc stops the call. The server's late reply would then answer the
+        // next request, so the server is reset as after a timeout.
+        let abort = crate::current_turn_abort();
 
         self.ensure_server_ready(&route.server_name).await?;
         let request_id = self.take_request_id();
@@ -757,21 +760,25 @@ impl McpServerManager {
                     details: "server connection missing after initialization".to_string(),
                 }
             })?;
-            Self::run_process_request(
-                &route.server_name,
+            let request = connection.request(
+                request_id,
                 "tools/call",
-                timeout_ms,
-                connection.request(
-                    request_id,
-                    "tools/call",
-                    Some(McpToolCallParams {
-                        name: route.raw_name,
-                        arguments,
-                        meta: None,
-                    }),
-                ),
-            )
-            .await
+                Some(McpToolCallParams {
+                    name: route.raw_name,
+                    arguments,
+                    meta: None,
+                }),
+            );
+            let stoppable = async move {
+                tokio::select! {
+                    response = request => response,
+                    () = crate::bash::aborted(abort) => Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "stopped by the user",
+                    )),
+                }
+            };
+            Self::run_process_request(&route.server_name, "tools/call", timeout_ms, stoppable).await
         };
 
         if let Err(error) = &response {
@@ -2467,6 +2474,59 @@ mod tests {
             manager.shutdown().await.expect("shutdown");
             cleanup_script(&script_path);
             let _ = fs::remove_file(log_path);
+        });
+    }
+
+    #[test]
+    fn a_stopped_turn_ends_a_slow_tool_call_and_resets_the_server() {
+        let runtime = Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let signal = crate::HookAbortSignal::new();
+        let _scope = crate::TurnAbortScope::enter(&signal);
+        runtime.block_on(async {
+            let script_path = write_mcp_server_script();
+            let servers = BTreeMap::from([(
+                "slow".to_string(),
+                ScopedMcpServerConfig {
+                    required: false,
+                    scope: ConfigSource::Local,
+                    config: McpServerConfig::Stdio(McpStdioServerConfig {
+                        command: "python3".to_string(),
+                        args: vec![script_path.to_string_lossy().into_owned()],
+                        env: BTreeMap::from([(
+                            "MCP_TOOL_CALL_DELAY_MS".to_string(),
+                            "30000".to_string(),
+                        )]),
+                        tool_call_timeout_ms: None,
+                    }),
+                },
+            )]);
+            let mut manager = McpServerManager::from_servers(&servers);
+            manager.discover_tools().await.expect("discover tools");
+
+            let stopper = {
+                let signal = signal.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    signal.abort();
+                })
+            };
+            let started = std::time::Instant::now();
+            let error = manager
+                .call_tool(&mcp_tool_name("slow", "echo"), Some(json!({"text": "x"})))
+                .await
+                .expect_err("stopped");
+            stopper.join().unwrap();
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(10),
+                "{error}"
+            );
+            assert!(error.to_string().contains("stopped by the user"), "{error}");
+
+            manager.shutdown().await.expect("shutdown");
+            cleanup_script(&script_path);
         });
     }
 

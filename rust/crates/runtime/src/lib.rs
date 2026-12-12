@@ -11,6 +11,7 @@ mod bash;
 pub mod bash_validation;
 mod bootstrap;
 pub mod branch_lock;
+mod child_wait;
 mod compact;
 mod config;
 pub mod config_validate;
@@ -97,6 +98,9 @@ pub use bash::{
 };
 pub use bootstrap::{BootstrapPhase, BootstrapPlan};
 pub use branch_lock::{detect_branch_lock_collisions, BranchLockCollision, BranchLockIntent};
+pub use child_wait::{
+    output_or_stop, own_process_group, run_child, wait_or_stop, ChildEnd, ChildRun,
+};
 pub use compact::{
     compact_session, compact_session_with, estimate_session_tokens, format_compact_summary,
     get_compact_continuation_message, prune_old_tool_results, should_compact, summary_transcript,
@@ -120,7 +124,7 @@ pub use config_validate::{
     DiagnosticKind, ValidationResult,
 };
 pub use conversation::{
-    auto_compaction_threshold_from_env, configured_auto_compaction_threshold,
+    auto_compact_session, auto_compaction_threshold_from_env, configured_auto_compaction_threshold,
     is_output_limit_stop_reason, set_auto_compaction_threshold_override, ApiClient,
     AutoCompactionEvent, ConversationRuntime, PromptCacheEvent, RuntimeError, StaticToolExecutor,
     ToolError, ToolExecutor, TurnSummary,

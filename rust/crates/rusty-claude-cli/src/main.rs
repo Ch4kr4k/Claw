@@ -1112,11 +1112,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     apply_saved_provider_credentials();
     // `Agent` sub-agents run on the engine, with this session's provider
     // setup (thinking budget, fallbacks).
-    tools::set_subagent_runner(Some(claw_engine::subagent::runner(Arc::new(
-        |model: &str, agent_id: &str| {
+    tools::set_subagent_runner(Some(claw_engine::subagent::runner(
+        Arc::new(|model: &str, agent_id: &str| {
             live_engine::engine_provider(model, agent_id).map_err(|error| error.to_string())
-        },
-    ))));
+        }),
+        // A sub-agent compacts its session where the main turn does.
+        Arc::new(|model: &str| Some(u64::from(effective_auto_compaction_threshold(model)))),
+    )));
     let parsed = parse_args(&args);
     let opens_repl = terminal && matches!(parsed, Ok(CliAction::Repl { .. }));
     runtime::release_untrusted_warnings(!opens_repl);

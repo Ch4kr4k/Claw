@@ -444,18 +444,6 @@ pub(crate) fn execute_structured_output(
     })
 }
 
-pub(crate) fn spawn_pipe_reader<R: std::io::Read + Send + 'static>(
-    pipe: Option<R>,
-) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut buffer = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut buffer);
-        }
-        buffer
-    })
-}
-
 pub(crate) fn execute_repl(input: ReplInput) -> Result<ReplOutput, String> {
     if input.code.trim().is_empty() {
         return Err(String::from("code must not be empty"));
@@ -470,37 +458,21 @@ pub(crate) fn execute_repl(input: ReplInput) -> Result<ReplOutput, String> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
 
-    let output = if let Some(timeout_ms) = input.timeout_ms {
-        let mut child = process.spawn().map_err(|error| error.to_string())?;
-        // Drain both pipes while waiting; otherwise a child that writes more
-        // than the pipe buffer blocks until the timeout fires.
-        let stdout_reader = spawn_pipe_reader(child.stdout.take());
-        let stderr_reader = spawn_pipe_reader(child.stderr.take());
-        let status = loop {
-            if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
-                break status;
-            }
-            if started.elapsed() >= Duration::from_millis(timeout_ms) {
-                child.kill().map_err(|error| error.to_string())?;
-                let _ = child.wait();
-                return Err(format!(
-                    "REPL execution exceeded timeout of {timeout_ms} ms"
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        std::process::Output {
-            status,
-            stdout: stdout_reader.join().unwrap_or_default(),
-            stderr: stderr_reader.join().unwrap_or_default(),
+    // Esc stops the code (and anything it started), as it does a shell command.
+    let child = runtime::own_process_group(&mut process)
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    let timeout = input.timeout_ms.map(Duration::from_millis);
+    let output = runtime::wait_or_stop(child, timeout).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::TimedOut {
+            format!(
+                "REPL execution exceeded timeout of {} ms",
+                input.timeout_ms.unwrap_or_default()
+            )
+        } else {
+            error.to_string()
         }
-    } else {
-        process
-            .spawn()
-            .map_err(|error| error.to_string())?
-            .wait_with_output()
-            .map_err(|error| error.to_string())?
-    };
+    })?;
 
     Ok(ReplOutput {
         language: input.language,

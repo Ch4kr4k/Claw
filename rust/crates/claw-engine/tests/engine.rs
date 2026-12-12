@@ -1036,6 +1036,57 @@ fn a_turn_pauses_between_steps_when_its_context_is_full() {
 }
 
 #[test]
+fn a_subagent_compacts_when_its_context_is_full_and_goes_on() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for n in 1..=9 {
+        std::fs::write(dir.path().join(format!("{n}.txt")), format!("page {n}\n")).unwrap();
+    }
+    let step = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut make = || {
+        let folder = dir.path().to_path_buf();
+        let counter = Arc::clone(&step);
+        let (config, _) = config(PermissionMode::ReadOnly, move |request| {
+            if last_input(request) == runtime::turn_guards::COMPACTED_CONTINUE_PROMPT {
+                return text("read them all");
+            }
+            let n = counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let path = folder.join(format!("{n}.txt")).display().to_string();
+            counted(call("read_file", json!({ "path": path })), n * 1_000)
+        });
+        Ok(config)
+    };
+    let (result, session) = claw_engine::subagent::run_turn_with(
+        &mut make,
+        Some(3_000),
+        subagent_turn(&["read_file"], 20),
+    );
+    assert_eq!(result.as_deref(), Ok("read them all"));
+    // Three reads, then the pause; the session was compacted before the
+    // run that went on, which was told so.
+    assert_eq!(step.load(std::sync::atomic::Ordering::Relaxed), 3);
+    let texts: Vec<String> = session
+        .messages
+        .iter()
+        .flat_map(|message| &message.blocks)
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == runtime::turn_guards::COMPACTED_CONTINUE_PROMPT),
+        "{texts:?}"
+    );
+    assert!(
+        session.messages.len() < 9,
+        "not compacted: {}",
+        session.messages.len()
+    );
+}
+
+#[test]
 fn a_pause_keeps_the_result_of_a_slow_tool() {
     let (mut config, requests) = config(PermissionMode::DangerFullAccess, |_| {
         counted(

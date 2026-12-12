@@ -343,20 +343,25 @@ each. A single call goes through untouched.
 
 ## Current limitations
 
-- Slow tools run on tokio's blocking pool. A stopped turn returns at once;
-  shell commands, `Agent` sub-agents (`runtime::current_turn_abort`) and
-  downloads stop with it, other tools run to the end and their results are
-  dropped.
-- Each turn builds a fresh engine, so child threads don't outlive the turn
-  that spawned them.
+- Slow tools run on tokio's blocking pool. A stopped turn returns at once.
+  Shell commands, `Agent` sub-agents (`runtime::current_turn_abort`),
+  downloads, MCP tool calls (the server is reset, as after a timeout) and
+  tools that run a program through `runtime::output_or_stop` /
+  `run_child` (Diagnostics, REPL, CodeSearch's ripgrep, image and speech
+  generation) stop with it. Web fetches and searches run to their HTTP
+  timeout and their results are dropped.
+- Each turn builds a fresh engine. A turn waits for its `spawn_thread`
+  children, so none is cut off, but none outlives the turn either; work that
+  should go on in the background is a background `Agent`, which reports
+  back with a notice when it is done.
 - claw pauses a turn whose context reaches the auto-compaction threshold,
   compacts the session and runs the turn on (`claw_engine::pause`,
   `TurnOutcome::context_full`). Infinity's own compaction, at 3/4 of the
   window the provider reports (200k assumed for `local/` models), only
   changes its in-memory copy and is not kept.
-- Sub-agent turns do not pause for compaction yet.
-- `CLAW_OVERFLOW_TOOL_RESULT_CHARS` / `overflowToolResultChars` are unused
-  (they sized the previous loop's overflow retries).
+- `Agent` sub-agents pause and compact the same way
+  (`subagent::run_turn_with`), at most 8 times a turn; their summaries are
+  written without a model request.
 
 Closed since the merge:
 

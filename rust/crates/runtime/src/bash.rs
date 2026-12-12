@@ -204,7 +204,7 @@ enum Ended {
 }
 
 /// Resolves when `abort` is set; never without one.
-async fn aborted(abort: Option<crate::HookAbortSignal>) {
+pub(crate) async fn aborted(abort: Option<crate::HookAbortSignal>) {
     let Some(abort) = abort else {
         return std::future::pending().await;
     };
@@ -216,7 +216,7 @@ async fn aborted(abort: Option<crate::HookAbortSignal>) {
 /// Signals the command's whole process group (the shell and everything it
 /// started), so a stopped command does not leave children running.
 #[cfg(unix)]
-fn signal_group(pid: Option<u32>, kill: bool) {
+pub(crate) fn signal_group(pid: Option<u32>, kill: bool) {
     let Some(pid) = pid
         .and_then(|pid| i32::try_from(pid).ok())
         .and_then(rustix::process::Pid::from_raw)
@@ -232,7 +232,7 @@ fn signal_group(pid: Option<u32>, kill: bool) {
 }
 
 #[cfg(not(unix))]
-fn signal_group(_pid: Option<u32>, _kill: bool) {}
+pub(crate) fn signal_group(_pid: Option<u32>, _kill: bool) {}
 
 /// Detect git push to main and emit ship provenance event
 fn detect_and_emit_ship_prepared(command: &str) {

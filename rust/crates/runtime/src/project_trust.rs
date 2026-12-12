@@ -33,6 +33,8 @@ const UNTRUSTED_ALLOWED_KEYS: &[&str] = &[
     "scrollSpeed",
     "theme",
     "autoCompactWindow",
+    // Obsolete (it does nothing now); allowed so an old file is not held
+    // back as untrusted for it alone.
     "overflowToolResultChars",
 ];
 

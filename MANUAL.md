@@ -862,8 +862,13 @@ claw --permission-mode workspace-write -p "review src/ in parallel, one thread p
   the turn's end line counts the threads.
 - Text you type and send with Enter while a turn runs goes straight to the
   agent, and interrupts a reply that is streaming.
-- Esc or Ctrl+C stops the turn and keeps what it did; a tool that has
-  already started finishes in the background.
+- Esc or Ctrl+C stops the turn and keeps what it did. Shell commands,
+  sub-agents, downloads, MCP tool calls (the MCP server restarts),
+  Diagnostics, REPL, CodeSearch and image or speech generation stop with
+  it; a web fetch or search that has already started finishes in the
+  background and its result is dropped.
+- An `Agent` sub-agent whose context fills up compacts its own
+  conversation and goes on, as the main turn does.
 - Permission prompts, hooks, checkpoints (`/undo`), `--resume` and
   learning work as usual: the session is still claw's own, and each turn
   starts from it and saves what it added.
@@ -1478,7 +1483,7 @@ Settings merge in this order, later files winning:
 claw starts in: a cloned repository or a downloaded archive can ship them.
 Until you trust a file, claw uses only its presentation keys (`theme`,
 `editorMode`, `viewMode`, `outputStyle`, `diffPanel`, `scrollSpeed`,
-`autoCompactWindow`, `overflowToolResultChars`) and warns about the rest
+`autoCompactWindow`) and warns about the rest
 (hooks, MCP servers, sandbox, permissions, model and provider settings, ...).
 When claw opens in a terminal it shows each such file and asks once: **Keep
 ignoring them** (the default; not asked again until the file changes), **Use
@@ -1528,7 +1533,6 @@ file works as a template.
 | `diffPanel` | `"on"` \| `"off"` | Diff panel (`/diffpanel`) |
 | `scrollSpeed` | rows as a string (`"3"`) | Mouse-wheel rows per step |
 | `autoCompactWindow` | tokens as a string (null = from the model) | Auto-compaction threshold (`/autocompact`) |
-| `overflowToolResultChars` | characters as a string, or `"off"` | Not used at the moment (it sized the cut of tool results in the previous loop's overflow retries) |
 | `statusLine` | `{command}` (null) | Command whose output is shown in the status line |
 
 Some user-level settings (theme, provider) are saved by the REPL to
@@ -1589,7 +1593,6 @@ Hooks, MCP servers and plugins are described in [`USAGE.md`](./USAGE.md).
 | `CLAW_AUTO_MEMORY=0` | Turn off auto memory for this run |
 | `CLAW_LEARNING=0` | Turn off the learning loop for this run |
 | `CLAW_VERIFY_ON_STOP=0` | Do not remind the model to check edited code before a turn ends |
-| `CLAW_OVERFLOW_TOOL_RESULT_CHARS` | Not used at the moment (it sized the cut of tool results in the previous loop's overflow retries) |
 | `CLAUDE_CODE_AUTO_COMPACT_INPUT_TOKENS` | Context size (input tokens of the last request) at which the session is compacted automatically; default 100000 |
 | `NO_COLOR` | No colours |
 | `CLAW_OUTPUT_FORMAT=json` | Default to JSON output for non-interactive commands |

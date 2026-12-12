@@ -26,6 +26,8 @@ pub enum DiagnosticKind {
     Deprecated {
         replacement: &'static str,
     },
+    /// A setting that no longer does anything.
+    Obsolete,
 }
 
 impl std::fmt::Display for ConfigDiagnostic {
@@ -57,6 +59,13 @@ impl std::fmt::Display for ConfigDiagnostic {
                 write!(
                     f,
                     "{}: field \"{}\" is deprecated{location}. Use \"{replacement}\" instead",
+                    self.path, self.field
+                )
+            }
+            DiagnosticKind::Obsolete => {
+                write!(
+                    f,
+                    "{}: field \"{}\" no longer does anything{location}; remove it",
                     self.path, self.field
                 )
             }
@@ -269,10 +278,6 @@ const TOP_LEVEL_FIELDS: &[FieldSpec] = &[
         expected: FieldType::String,
     },
     FieldSpec {
-        name: "overflowToolResultChars",
-        expected: FieldType::String,
-    },
-    FieldSpec {
         name: "harnessDir",
         expected: FieldType::String,
     },
@@ -467,6 +472,14 @@ const DEPRECATED_FIELDS: &[DeprecatedField] = &[
     },
 ];
 
+/// Settings that once did something and are now ignored: a warning, not an
+/// unknown key, so an old config says what to do.
+const OBSOLETE_FIELDS: &[&str] = &[
+    // It sized the cut of tool results in the old turn loop's overflow
+    // retries; the engine compacts instead.
+    "overflowToolResultChars",
+];
+
 // ---- line-number resolution ----
 
 /// Find the 1-based line number where a JSON key first appears in the raw source.
@@ -522,8 +535,11 @@ fn validate_object_keys(
                     },
                 });
             }
-        } else if DEPRECATED_FIELDS.iter().any(|d| d.name == key) {
-            // Deprecated key — handled separately, not an unknown-key error.
+        } else if DEPRECATED_FIELDS.iter().any(|d| d.name == key)
+            || OBSOLETE_FIELDS.contains(&key.as_str())
+        {
+            // Deprecated or obsolete key: handled separately, not an
+            // unknown-key warning.
         } else {
             let suggestion = suggest_field(key, &known_names);
             result.warnings.push(ConfigDiagnostic {
@@ -596,6 +612,17 @@ pub fn validate_config_file(
                 kind: DiagnosticKind::Deprecated {
                     replacement: deprecated.replacement,
                 },
+            });
+        }
+    }
+
+    for obsolete in OBSOLETE_FIELDS {
+        if object.contains_key(*obsolete) {
+            result.warnings.push(ConfigDiagnostic {
+                path: path_display.clone(),
+                field: (*obsolete).to_string(),
+                line: find_key_line(source, obsolete),
+                kind: DiagnosticKind::Obsolete,
             });
         }
     }
@@ -755,6 +782,22 @@ mod tests {
                 replacement: "permissions.defaultMode"
             }
         ));
+    }
+
+    #[test]
+    fn an_obsolete_setting_warns_once_with_what_to_do() {
+        let source = r#"{"overflowToolResultChars": "8000"}"#;
+        let parsed = JsonValue::parse(source).expect("valid json");
+        let object = parsed.as_object().expect("object");
+
+        let result = validate_config_file(object, source, &test_path());
+
+        assert!(result.errors.is_empty());
+        assert_eq!(result.warnings.len(), 1);
+        assert!(matches!(result.warnings[0].kind, DiagnosticKind::Obsolete));
+        assert!(result.warnings[0]
+            .to_string()
+            .contains("\"overflowToolResultChars\" no longer does anything (line 1); remove it"));
     }
 
     #[test]

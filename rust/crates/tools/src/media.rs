@@ -263,9 +263,8 @@ fn image_generate(input: GenerateInput) -> Result<String, String> {
         if let Some(negative) = &input.negative_prompt {
             command.args(["-n", negative]);
         }
-        let result = command
-            .stdin(Stdio::null())
-            .output()
+        // Esc ends the generation, which can take minutes.
+        let result = runtime::output_or_stop(command.stdin(Stdio::null()))
             .map_err(|error| format!("could not run sd: {error}"))?;
         if !result.status.success() || !output.exists() {
             return Err(format!(
@@ -400,21 +399,21 @@ fn text_to_speech(input: SpeechInput) -> Result<String, String> {
         speak_with_api(&base, &input.text, input.voice.as_deref(), &output)?;
         "api"
     } else if let (true, Ok(model)) = (on_path("piper"), std::env::var("CLAW_PIPER_MODEL")) {
-        let mut child = Command::new("piper")
-            .args(["--model", &model, "--output_file"])
-            .arg(&output)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| format!("could not run piper: {error}"))?;
+        let mut child = runtime::own_process_group(
+            Command::new("piper")
+                .args(["--model", &model, "--output_file"])
+                .arg(&output)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped()),
+        )
+        .spawn()
+        .map_err(|error| format!("could not run piper: {error}"))?;
         if let Some(mut stdin) = child.stdin.take() {
             std::io::Write::write_all(&mut stdin, input.text.as_bytes())
                 .map_err(|error| error.to_string())?;
         }
-        let result = child
-            .wait_with_output()
-            .map_err(|error| error.to_string())?;
+        let result = runtime::wait_or_stop(child, None).map_err(|error| error.to_string())?;
         if !result.status.success() {
             return Err(format!(
                 "piper failed: {}",
@@ -431,9 +430,7 @@ fn text_to_speech(input: SpeechInput) -> Result<String, String> {
         if let Some(voice) = &input.voice {
             command.args(["-v", voice]);
         }
-        let result = command
-            .arg(&input.text)
-            .output()
+        let result = runtime::output_or_stop(command.arg(&input.text).stdin(Stdio::null()))
             .map_err(|error| format!("could not run {espeak}: {error}"))?;
         if !result.status.success() {
             return Err(format!(
