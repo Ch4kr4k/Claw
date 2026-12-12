@@ -1525,12 +1525,11 @@ fn parses_acp_command_surfaces() {
             output_format: CliOutputFormat::Text,
         }
     );
-    assert_eq!(
+    // `serve` runs the agent.
+    assert!(matches!(
         parse_args(&["acp".to_string(), "serve".to_string()]).expect("acp serve should parse"),
-        CliAction::Acp {
-            output_format: CliOutputFormat::Text,
-        }
-    );
+        CliAction::AcpServe { .. }
+    ));
     assert_eq!(
         parse_args(&["--acp".to_string()]).expect("--acp should parse"),
         CliAction::Acp {
@@ -1546,11 +1545,10 @@ fn parses_acp_command_surfaces() {
     assert_eq!(
         parse_args(&[
             "acp".to_string(),
-            "serve".to_string(),
             "--output-format".to_string(),
             "json".to_string()
         ])
-        .expect("acp serve json should parse"),
+        .expect("acp json should parse"),
         CliAction::Acp {
             output_format: CliOutputFormat::Json,
         }
@@ -1561,13 +1559,15 @@ fn parses_acp_command_surfaces() {
 }
 
 #[test]
-fn acp_status_json_is_truthful_unsupported_contract() {
+fn acp_status_json_describes_the_serve_command() {
     let value = acp_status_json();
     assert_eq!(value["schema_version"], "1.0");
     assert_eq!(value["kind"], "acp");
-    assert_eq!(value["status"], "not_implemented");
-    assert_eq!(value["supported"], false);
-    assert_eq!(value["protocol"]["json_rpc"], false);
+    assert_eq!(value["status"], "available");
+    assert_eq!(value["supported"], true);
+    assert_eq!(value["launch_command"], "claw acp serve");
+    assert_eq!(value["protocol"]["json_rpc"], true);
+    assert_eq!(value["protocol"]["version"], 1);
     assert_eq!(value["protocol"]["daemon"], false);
     assert_eq!(value["protocol"]["serve_starts_daemon"], false);
     assert!(value["protocol"]["endpoint"].is_null());

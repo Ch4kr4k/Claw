@@ -845,20 +845,17 @@ fn acp_guidance_emits_json_when_requested() {
     let root = unique_temp_dir("acp-json");
     fs::create_dir_all(&root).expect("temp dir should exist");
 
-    // #443: acp serve exits 2 (not implemented) instead of 0
+    // `claw acp` reports how to connect an editor; `claw acp serve` runs it.
     let output = run_claw(&root, &["--output-format", "json", "acp"], &[]);
-    assert_eq!(
-        output.status.code(),
-        Some(2),
-        "acp should exit 2 (not implemented)"
-    );
+    assert_eq!(output.status.code(), Some(0), "acp status should succeed");
     let acp: Value =
         serde_json::from_slice(&output.stdout).expect("acp stdout should be valid json");
     assert_eq!(acp["kind"], "acp");
     assert_eq!(acp["schema_version"], "1.0");
-    assert_eq!(acp["status"], "not_implemented");
-    assert_eq!(acp["supported"], false);
-    assert_eq!(acp["protocol"]["json_rpc"], false);
+    assert_eq!(acp["status"], "available");
+    assert_eq!(acp["supported"], true);
+    assert_eq!(acp["launch_command"], "claw acp serve");
+    assert_eq!(acp["protocol"]["json_rpc"], true);
     assert_eq!(acp["protocol"]["daemon"], false);
     assert!(acp["protocol"]["endpoint"].is_null());
     assert_eq!(
@@ -881,7 +878,7 @@ fn acp_guidance_emits_json_when_requested() {
     assert!(acp["message"]
         .as_str()
         .expect("acp message")
-        .contains("not implemented"));
+        .contains("claw acp serve"));
 }
 
 #[test]
@@ -4195,7 +4192,7 @@ fn acp_unsupported_invocation_has_hint_782() {
     assert!(!hint.is_empty(), "hint must not be empty");
     assert!(
         hint.contains("not implemented") || hint.contains("unsupported"),
-        "hint should explain the not-implemented status, got: {hint:?}"
+        "hint should say what is supported, got: {hint:?}"
     );
 }
 

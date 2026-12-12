@@ -91,6 +91,12 @@ pub(crate) enum CliAction {
     Acp {
         output_format: CliOutputFormat,
     },
+    /// `claw acp serve`: claw as an Agent Client Protocol agent on stdio.
+    AcpServe {
+        model: String,
+        allowed_tools: Option<AllowedToolSet>,
+        permission_mode: PermissionMode,
+    },
     State {
         output_format: CliOutputFormat,
     },
@@ -837,6 +843,11 @@ pub(crate) fn parse_args(args: &[String]) -> Result<CliAction, String> {
             }
         }
         "system-prompt" => parse_system_prompt_args(&rest[1..], model, output_format),
+        "acp" if rest[1..] == ["serve".to_string()] => Ok(CliAction::AcpServe {
+            model,
+            allowed_tools,
+            permission_mode: permission_mode(),
+        }),
         "acp" => parse_acp_args(&rest[1..], output_format),
         "desktop" => Ok(CliAction::Desktop),
         "desktop-agent" => {

@@ -23,6 +23,11 @@
 //! stdout lines (claw's own notices) are not JSON events; the app ignores
 //! them. Everything else (settings, sandbox, permission rules, sessions,
 //! `/model` aliases) is the same as in the terminal REPL.
+//!
+//! `claw acp serve` runs the same agent for an editor, speaking the Agent
+//! Client Protocol instead (see [`acp`]).
+
+mod acp;
 
 use std::collections::BTreeSet;
 use std::io::{self, BufRead, Write};
@@ -83,6 +88,10 @@ pub(crate) fn is_active() -> bool {
 }
 
 fn emit(event: &Value) {
+    if acp::is_active() {
+        acp::translate(event);
+        return;
+    }
     let line = event.to_string();
     let _guard = OUT
         .lock()
@@ -228,6 +237,16 @@ fn drain_replies() {
 /// `AskUserQuestion` in the app: shows the question with its options and
 /// returns the answer in the same shape as the terminal picker.
 pub(crate) fn ask_user(input: &Value) -> Result<String, String> {
+    if acp::is_active() {
+        // ACP has no way to ask; the model decides and says so.
+        return serde_json::to_string_pretty(&json!({
+            "question": input.get("question"),
+            "answer": null,
+            "status": "cancelled",
+            "note": "The editor cannot show questions. Choose a sensible default and say which.",
+        }))
+        .map_err(|error| error.to_string());
+    }
     let question = input
         .get("question")
         .and_then(Value::as_str)
@@ -444,6 +463,28 @@ fn spawn_command_reader(commands: mpsc::Sender<Command>, replies: mpsc::Sender<R
     });
 }
 
+/// `claw acp serve`: the agent for an editor, over the Agent Client
+/// Protocol, in the directory the editor's `session/new` names.
+pub(crate) fn run_acp(
+    model: String,
+    allowed_tools: Option<AllowedToolSet>,
+    permission_mode: PermissionMode,
+) -> Result<(), Box<dyn std::error::Error>> {
+    acp::take_stdout()?;
+    let Some((request, cwd)) = acp::handshake() else {
+        return Ok(());
+    };
+    std::env::set_current_dir(&cwd)?;
+    run_with(
+        model,
+        allowed_tools,
+        permission_mode,
+        None,
+        false,
+        Some(request),
+    )
+}
+
 /// Runs the agent until stdin closes.
 pub(crate) fn run(
     model: String,
@@ -451,6 +492,26 @@ pub(crate) fn run(
     permission_mode: PermissionMode,
     resume: Option<String>,
     incognito: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    run_with(
+        model,
+        allowed_tools,
+        permission_mode,
+        resume,
+        incognito,
+        None,
+    )
+}
+
+/// [`run`]; with `acp_session`, the `session/new` request to answer once
+/// the session exists, and the editor's protocol in place of the app's.
+fn run_with(
+    model: String,
+    allowed_tools: Option<AllowedToolSet>,
+    permission_mode: PermissionMode,
+    resume: Option<String>,
+    incognito: bool,
+    acp_session: Option<Value>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     ACTIVE.store(true, Ordering::Relaxed);
     INCOGNITO.store(incognito, Ordering::Relaxed);
@@ -471,7 +532,14 @@ pub(crate) fn run(
             let _ = std::fs::remove_file(&fresh);
         }
     }
-    cli.system_prompt.push(DESKTOP_PROMPT.to_string());
+    cli.system_prompt.push(
+        if acp_session.is_some() {
+            acp::ACP_PROMPT
+        } else {
+            DESKTOP_PROMPT
+        }
+        .to_string(),
+    );
     // The terminal's version (built with no terminal here) says pictures
     // are not drawn; the app draws them.
     cli.system_prompt
@@ -486,7 +554,12 @@ pub(crate) fn run(
     *REPLIES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reply_rx);
-    spawn_command_reader(command_tx, reply_tx);
+    if let Some(request) = &acp_session {
+        acp::session_created(request, &cli.session.id);
+        acp::spawn_reader(command_tx, reply_tx);
+    } else {
+        spawn_command_reader(command_tx, reply_tx);
+    }
     emit(&json!({
         "ev": "ready",
         "session_id": cli.session.id,
@@ -497,7 +570,9 @@ pub(crate) fn run(
         "permission_mode": cli.permission_mode.as_str(),
     }));
     cli.emit_context();
-    spawn_background_reporter();
+    if acp_session.is_none() {
+        spawn_background_reporter();
+    }
     loop {
         let command = match command_rx.recv_timeout(std::time::Duration::from_millis(500)) {
             Ok(command) => command,
@@ -515,6 +590,7 @@ pub(crate) fn run(
         match command {
             Command::Prompt(text) if desktop_slash_command(&text).is_some() => {
                 cli.run_desktop_slash_command(&text);
+                acp::finish_prompt();
             }
             Command::Prompt(text) => {
                 TURN_RUNNING.store(true, Ordering::SeqCst);
@@ -524,6 +600,7 @@ pub(crate) fn run(
                     cli.run_desktop_turn(&queued);
                 }
                 TURN_RUNNING.store(false, Ordering::SeqCst);
+                acp::finish_prompt();
             }
             Command::Model(model) => {
                 cli.model = resolve_model_alias_with_config(&model);

@@ -27,12 +27,12 @@ pub(crate) fn render_help_topic(topic: LocalHelpTopic) -> String {
   Related          /doctor · claw --resume latest /doctor"
             .to_string(),
         LocalHelpTopic::Acp => "ACP / Zed
-  Usage            claw acp [serve] [--output-format <format>]
+  Usage            claw acp [--output-format <format>] · claw acp serve
   Aliases          claw --acp · claw -acp
-  Purpose          explain the current editor-facing ACP/Zed launch contract without starting the runtime
-  Status           discoverability only; `serve` is a status alias and does not launch a daemon yet
+  Purpose          `claw acp` shows how to connect an editor; `claw acp serve` runs claw as an Agent Client Protocol agent on stdin/stdout
+  Zed              \"agent_servers\": {\"claw\": {\"command\": \"claw\", \"args\": [\"acp\", \"serve\"]}}
   Formats          text (default), json
-  Related          ROADMAP #64a (discoverability) · ROADMAP #76 (real ACP support) · claw --help"
+  Related          MANUAL.md \"Editors (ACP)\" · claw --help"
             .to_string(),
         LocalHelpTopic::Init => "Init
   Usage            claw init [--output-format <format>]
@@ -490,7 +490,7 @@ pub(crate) fn print_help_topic(
 }
 
 pub(crate) fn acp_status_message() -> &'static str {
-    "ACP/Zed editor integration is not implemented in claw-code yet. `claw acp serve` reports status only and does not launch a daemon or JSON-RPC endpoint. Use the normal terminal surfaces for now."
+    "`claw acp serve` runs claw as an Agent Client Protocol agent (version 1) on stdin/stdout, one session per process: point an editor such as Zed at it. Supported: prompts with text and files, streamed replies and thinking, tool calls, permission requests, cancel. Not yet: loading sessions, modes, images in prompts."
 }
 
 pub(crate) fn acp_status_json() -> serde_json::Value {
@@ -498,13 +498,15 @@ pub(crate) fn acp_status_json() -> serde_json::Value {
         "schema_version": "1.0",
         "kind": "acp",
         "action": "status",
-        "status": "not_implemented",
-        "supported": false,
+        "status": "available",
+        "supported": true,
         "message": acp_status_message(),
-        "launch_command": serde_json::Value::Null,
+        "launch_command": "claw acp serve",
         "protocol": {
             "name": "ACP/Zed",
-            "json_rpc": false,
+            "version": 1,
+            "json_rpc": true,
+            "transport": "stdio",
             "daemon": false,
             "endpoint": serde_json::Value::Null,
             "serve_starts_daemon": false
@@ -515,7 +517,7 @@ pub(crate) fn acp_status_json() -> serde_json::Value {
                 "session_control_schema",
                 "event_report_schema"
             ],
-            "stable_status_surface": "claw acp [serve] --output-format json",
+            "stable_status_surface": "claw acp --output-format json",
             "unsupported_invocation_kind": "unsupported_acp_invocation"
         },
         "aliases": ["acp", "--acp", "-acp"],

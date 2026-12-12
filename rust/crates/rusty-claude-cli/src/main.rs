@@ -1225,10 +1225,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             output_format,
             permission_mode,
         } => run_doctor(output_format, permission_mode)?,
-        CliAction::Acp { output_format } => {
-            print_acp_status(output_format)?;
-            std::process::exit(2);
-        }
+        CliAction::Acp { output_format } => print_acp_status(output_format)?,
+        CliAction::AcpServe {
+            model,
+            allowed_tools,
+            permission_mode,
+        } => desktop_agent::run_acp(model, allowed_tools, permission_mode)?,
         CliAction::DesktopAgent {
             model,
             allowed_tools,
@@ -1779,9 +1781,8 @@ fn unexpected_diff_args_error(extra: &[String]) -> String {
 fn parse_acp_args(args: &[String], output_format: CliOutputFormat) -> Result<CliAction, String> {
     match args {
         [] => Ok(CliAction::Acp { output_format }),
-        [subcommand] if subcommand == "serve" => Ok(CliAction::Acp { output_format }),
         _ => Err(String::from(
-            "unsupported_acp_invocation: unsupported ACP invocation. Use `claw acp` or `claw acp serve`.\nACP/Zed editor integration is not implemented yet; `claw acp serve` reports status only.",
+            "unsupported_acp_invocation: unsupported ACP invocation.\nUse `claw acp` for its status or `claw acp serve` to run the agent for an editor; other ACP subcommands are unsupported.",
         )),
     }
 }

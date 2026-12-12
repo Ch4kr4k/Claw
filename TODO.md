@@ -10,7 +10,7 @@ Settings (skills, MCP, tools, scheduled tasks, notifications). Done
 2026-11-24: edits shown as unified diffs, scheduled tasks while the app is
 closed (systemd user timer → `claw-desktop --run-due-tasks`); attached
 images already reached the model (and now reach text-only models as
-`visionModel` descriptions). Still open: ACP for Zed, a WebSocket gateway.
+`visionModel` descriptions). Done 2026-12-12: ACP for Zed (`claw acp serve`, MANUAL "Editors (ACP)"). Still open: a WebSocket gateway.
 
 Original plan:
 

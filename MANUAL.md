@@ -223,6 +223,33 @@ The app keeps its projects, chat titles, preferences and scheduled tasks in
 `~/.claw/desktop.json`; agent errors go to `~/.claw/desktop-agent.log`.
 `claw desktop-agent --incognito` is the mode incognito chats use.
 
+### Editors (ACP)
+
+`claw acp serve` runs claw as an [Agent Client Protocol](https://agentclientprotocol.com)
+agent on stdin/stdout, so an editor that speaks ACP, such as Zed, can use it
+as its agent. In Zed's `settings.json`:
+
+```json
+"agent_servers": {
+  "claw": { "command": "claw", "args": ["acp", "serve"] }
+}
+```
+
+Each agent thread starts one `claw acp serve` in the folder the editor opens
+it for; settings, permissions, sandbox, tools, models and the saved session
+are the same as in the terminal. The editor shows the reply and thinking as
+they stream, each tool call with its result, and asks you before calls that
+need approval (Allow once, Always allow, Deny). Stop in the editor stops the
+turn as Esc does. Files you attach are passed as paths, or with their text
+when the editor sends it. Slash commands such as `/compact`, `/cost` or
+`/undo` typed as a prompt run as in the desktop app.
+
+Not supported yet: reopening an earlier thread (`session/load`), modes,
+images in the prompt, `AskUserQuestion` (the model decides and says so), the
+editor's own MCP servers (claw uses its own), and the editor's file system
+and terminals. `claw acp` (without `serve`) prints this status;
+`--output-format json` gives it as JSON.
+
 ### Full-screen view
 
 Like Claude Code, the interactive REPL draws the whole terminal window: the
