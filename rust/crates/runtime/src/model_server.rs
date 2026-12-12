@@ -253,6 +253,11 @@ fn live_leases(provider: &str) -> usize {
 /// Whether `pid` is a running claw (a reused pid of another program does
 /// not count).
 fn is_live_claw(pid: u32) -> bool {
+    // This process's own lease is live, whatever its binary is called (a
+    // test binary is `runtime-<hash>`).
+    if pid == std::process::id() {
+        return true;
+    }
     if cfg!(target_os = "linux") {
         std::fs::read(format!("/proc/{pid}/cmdline"))
             .is_ok_and(|cmdline| String::from_utf8_lossy(&cmdline).contains("claw"))

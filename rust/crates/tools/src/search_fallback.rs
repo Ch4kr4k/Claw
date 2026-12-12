@@ -211,7 +211,7 @@ fn bing_hits(html: &str) -> Vec<SearchHit> {
         }
         let title_end = heading.find("</a>").unwrap_or(heading.len());
         let title_start = heading[..title_end].rfind('>').map_or(0, |at| at + 1);
-        let anchor = heading.find("<a").map_or(title_start, |at| at);
+        let anchor = heading.find("<a").unwrap_or(title_start);
         let title = text_of(&heading[anchor..title_end]);
         let body = block
             .find("<p")

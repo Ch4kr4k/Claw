@@ -33,12 +33,38 @@ pub(crate) fn detect_powershell_shell() -> std::io::Result<&'static str> {
     }
 }
 
+/// Whether `command` is an executable on this process's `PATH`. Searched
+/// here, not with `sh -lc 'command -v'`: a login shell reads /etc/profile,
+/// which on Debian and Ubuntu replaces PATH, so programs in other folders
+/// were never found.
 pub(crate) fn command_exists(command: &str) -> bool {
-    std::process::Command::new("sh")
-        .arg("-lc")
-        .arg(format!("command -v {command} >/dev/null 2>&1"))
-        .status()
-        .is_ok_and(|status| status.success())
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    let names: Vec<String> = if cfg!(windows) {
+        ["", ".exe", ".cmd", ".bat"]
+            .iter()
+            .map(|ext| format!("{command}{ext}"))
+            .collect()
+    } else {
+        vec![command.to_string()]
+    };
+    std::env::split_paths(&path).any(|dir| names.iter().any(|name| is_executable(&dir.join(name))))
+}
+
+fn is_executable(path: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
+    }
 }
 
 #[allow(clippy::too_many_lines)]

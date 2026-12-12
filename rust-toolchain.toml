@@ -1,0 +1,6 @@
+# The Rust version for claw, here and in CI (.github/workflows pin the same
+# one). A newer Rust brings new lints, which `-D warnings` makes errors:
+# move this and the workflows together, and fix what the new clippy finds.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]

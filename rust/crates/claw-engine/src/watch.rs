@@ -97,7 +97,6 @@ impl Watch {
 
     /// `inner` with its first chunk due by `deadline` (if any) and its
     /// errors noted for `thread`.
-    #[must_use]
     pub fn stream(
         &self,
         inner: ModelStream,

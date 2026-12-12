@@ -2974,6 +2974,10 @@ fn notebook_edit_rejects_invalid_inputs() {
 
 #[test]
 fn bash_tool_reports_success_exit_failure_timeout_and_background() {
+    // The shell is found on PATH, which another test empties under this lock.
+    let _guard = env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let success =
         execute_tool("bash", &json!({ "command": "printf 'hello'" })).expect("bash should succeed");
     let success_output: serde_json::Value = serde_json::from_str(&success).expect("json");
@@ -3011,6 +3015,10 @@ fn bash_tool_reports_success_exit_failure_timeout_and_background() {
 
 #[test]
 fn bash_tool_classifies_test_timeout_as_hung_with_provenance() {
+    // The shell is found on PATH, which another test empties under this lock.
+    let _guard = env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let timeout = execute_tool(
         "bash",
         &json!({ "command": "sleep 1 # cargo test slow_case", "timeout": 10 }),
@@ -3722,6 +3730,11 @@ fn given_unsupported_language_when_repl_then_rejects_with_error() {
 
 #[test]
 fn given_timeout_ms_when_repl_blocks_then_returns_timeout_error() {
+    // Another test points PATH at an empty directory under this lock;
+    // without it this test now and then found no python and failed.
+    let _guard = env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let result = execute_tool(
         "REPL",
         &json!({
@@ -3732,7 +3745,10 @@ fn given_timeout_ms_when_repl_blocks_then_returns_timeout_error() {
     );
 
     let error = result.expect_err("timed out REPL execution should fail");
-    assert!(error.contains("REPL execution exceeded timeout of 10 ms"));
+    assert!(
+        error.contains("REPL execution exceeded timeout of 10 ms"),
+        "{error}"
+    );
 }
 
 #[test]

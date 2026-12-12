@@ -10,6 +10,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Formatting from repo root: `scripts/fmt.sh --check` (apply with `scripts/fmt.sh`). Do not run `cargo fmt --manifest-path rust/Cargo.toml`.
 - From `rust/`: `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`.
   - The workspace is clean under `-D warnings` (since 2026-11-03); keep it that way. CI runs the same command (since 2026-12-12) and fails on any warning.
+  - The Rust version is pinned in `rust-toolchain.toml` (1.100.1); the workflows pin the same one. Bump both together and fix what the new clippy finds.
+  - CI's test job installs `bubblewrap` and `ripgrep`: tests run shell commands in claw's sandbox.
   - Unit tests of `rusty-claude-cli/src/main.rs` and `tools/src/lib.rs` live in the sibling `tests.rs` (`mod tests;`).
   - Faster loops: `cargo test -p <crate>`, e.g. `cargo test -p rusty-claude-cli --bin claw` for REPL/editor tests.
 - Python side: `python -m unittest discover -s tests` (eval, harness, session-mining and roadmap scripts).

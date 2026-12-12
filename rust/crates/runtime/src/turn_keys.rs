@@ -904,7 +904,7 @@ pub fn push_side_answer(question: String, answer: String) {
         print_side_answers();
     }
     SIDE_PENDING
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
             Some(n.saturating_sub(1))
         })
         .ok();
