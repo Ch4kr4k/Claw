@@ -422,6 +422,10 @@ fn main() {
     // Drop this process's model-server leases (stopping servers nobody else
     // uses) on every way out.
     runtime::model_server::release_all();
+    // A worktree the session made with EnterWorktree and left unchanged.
+    if let Some(note) = tools::local_tools::release_entered_worktree() {
+        eprintln!("{note}");
+    }
     if let Err(error) = result {
         let message = error.to_string();
         // When --output-format json is active, emit errors as JSON so downstream

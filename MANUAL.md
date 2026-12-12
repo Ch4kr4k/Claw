@@ -831,7 +831,9 @@ extension in settings:
 
 **Worktrees.** EnterWorktree creates `.claw/worktrees/<name>` on a new branch
 `claw/<name>` and moves the session there; ExitWorktree returns, keeping or
-removing it.
+removing it. When claw exits still inside a worktree it created, it removes
+the worktree and its branch if nothing changed there (no edits, no commits);
+one with work in it stays, and claw prints where.
 
 
 ### Asynchronous engine

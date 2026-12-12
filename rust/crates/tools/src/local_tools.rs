@@ -511,19 +511,34 @@ pub(crate) mod worktree {
     struct Entered {
         original: PathBuf,
         worktree: PathBuf,
-        /// Branch created for it (removed with the worktree).
-        branch: Option<String>,
+        /// The worktree this session created, if it did.
+        created: Option<Created>,
+    }
+
+    /// A worktree EnterWorktree made, with the branch made for it and the
+    /// commit it started at: unchanged from that, it holds nothing to keep.
+    #[derive(Clone)]
+    struct Created {
+        path: PathBuf,
+        branch: String,
+        base: String,
     }
 
     static ENTERED: Mutex<Option<Entered>> = Mutex::new(None);
 
+    // Unknown fields are an error, not a default: this tool changes the
+    // repository, so a misspelled field must not create or remove anything.
     #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
     pub(crate) struct EnterInput {
         name: Option<String>,
         path: Option<String>,
     }
 
+    // Unknown fields are an error, not a default: this tool changes the
+    // repository, so a misspelled field must not create or remove anything.
     #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
     pub(crate) struct ExitInput {
         action: Option<String>,
         #[serde(default)]
@@ -555,7 +570,7 @@ pub(crate) mod worktree {
             .map_or_else(|| cwd.clone(), |e| e.original.clone());
         let repo = top_level(&original)?;
         let worktrees_dir = repo.join(".claw").join("worktrees");
-        let (worktree, branch) = if let Some(path) = input.path.filter(|p| !p.trim().is_empty()) {
+        let (worktree, created) = if let Some(path) = input.path.filter(|p| !p.trim().is_empty()) {
             let path = runtime::expand_home(path.trim());
             let path = if path.is_absolute() {
                 path
@@ -624,7 +639,15 @@ pub(crate) mod worktree {
             )
             .map_err(|error| format!("git worktree add failed: {error}"))?;
             let _ = added;
-            (path, Some(branch))
+            let base = git(&path, &["rev-parse", "HEAD"])
+                .map(|out| out.trim().to_string())
+                .unwrap_or_default();
+            let created = Created {
+                path: path.clone(),
+                branch,
+                base,
+            };
+            (path, Some(created))
         };
         std::env::set_current_dir(&worktree).map_err(|error| error.to_string())?;
         let shown_branch = git(&worktree, &["rev-parse", "--abbrev-ref", "HEAD"])
@@ -633,9 +656,7 @@ pub(crate) mod worktree {
         *entered = Some(Entered {
             original: original.clone(),
             worktree: worktree.clone(),
-            branch: branch
-                .clone()
-                .or_else(|| entered.as_ref().and_then(|e| e.branch.clone())),
+            created: created.or_else(|| entered.as_ref().and_then(|e| e.created.clone())),
         });
         to_pretty_json(json!({
             "worktree": worktree.display().to_string(),
@@ -646,6 +667,40 @@ pub(crate) mod worktree {
                 worktree.display()
             ),
         }))
+    }
+
+    /// When claw exits: removes the worktree this session created, and its
+    /// branch, if it holds nothing (no changes, no commits since it was made),
+    /// so sessions that never called ExitWorktree do not leave one behind
+    /// each. One with work in it, or kept with ExitWorktree, stays. Returns a
+    /// line for the user when a worktree with work in it is left behind.
+    pub fn release_on_exit() -> Option<String> {
+        let session = ENTERED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()?;
+        let _ = std::env::set_current_dir(&session.original);
+        let created = session.created?;
+        if !created.path.is_dir() {
+            return None;
+        }
+        let status = git(&created.path, &["status", "--porcelain"]).ok()?;
+        let head = git(&created.path, &["rev-parse", "HEAD"]).ok()?;
+        if !status.trim().is_empty() || created.base.is_empty() || head.trim() != created.base {
+            return Some(format!(
+                "Worktree {} (branch {}) has work in it and stays.",
+                created.path.display(),
+                created.branch
+            ));
+        }
+        let repo = top_level(&session.original).ok()?;
+        git(
+            &repo,
+            &["worktree", "remove", &created.path.display().to_string()],
+        )
+        .ok()?;
+        let _ = git(&repo, &["branch", "-D", &created.branch]);
+        None
     }
 
     pub(crate) fn exit(input: ExitInput) -> Result<String, String> {
@@ -679,8 +734,13 @@ pub(crate) mod worktree {
                 ],
             )
             .map_err(|error| format!("git worktree remove failed: {error}"))?;
-            if let Some(branch) = &session.branch {
-                let _ = git(&repo, &["branch", "-D", branch]);
+            // The branch goes only with the worktree it was made for.
+            if let Some(created) = session
+                .created
+                .as_ref()
+                .filter(|created| created.path == session.worktree)
+            {
+                let _ = git(&repo, &["branch", "-D", &created.branch]);
             }
             message.push_str(&format!(" Removed {}.", session.worktree.display()));
         } else {
@@ -1170,6 +1230,11 @@ fn end_conversation(input: EndInput) -> Result<String, String> {
 
 /// Takes the reason `EndConversation` gave, if it was called; the REPL ends
 /// the session after the turn.
+/// For claw's exit: see [`worktree::release_on_exit`].
+pub fn release_entered_worktree() -> Option<String> {
+    worktree::release_on_exit()
+}
+
 pub fn take_end_conversation() -> Option<String> {
     END_REQUESTED
         .lock()
@@ -1217,6 +1282,52 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn exit_removes_an_unchanged_worktree_and_keeps_one_with_work() {
+        let _guard = crate::test_env_guard();
+        let previous = std::env::current_dir().unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "claw-worktree-exit-{}-{}",
+            std::process::id(),
+            super::super::iso8601_now()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let repo = root.canonicalize().unwrap();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(status.status.success(), "{args:?}");
+            String::from_utf8_lossy(&status.stdout).into_owned()
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+        std::env::set_current_dir(&repo).unwrap();
+
+        execute("EnterWorktree", &json!({"name": "clean"}))
+            .unwrap()
+            .unwrap();
+        assert!(super::release_entered_worktree().is_none());
+        assert_eq!(std::env::current_dir().unwrap(), repo);
+        assert!(!repo.join(".claw/worktrees/clean").exists());
+        assert!(!git(&["branch"]).contains("claw/clean"));
+
+        execute("EnterWorktree", &json!({"name": "busy"}))
+            .unwrap()
+            .unwrap();
+        std::fs::write("notes.txt", "keep me").unwrap();
+        let note = super::release_entered_worktree().expect("kept");
+        assert!(note.contains("busy"), "{note}");
+        assert!(repo.join(".claw/worktrees/busy/notes.txt").exists());
+        assert!(super::release_entered_worktree().is_none());
+
+        std::env::set_current_dir(previous).unwrap();
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
     fn every_local_tool_has_a_spec_and_a_handler() {
         for spec in super::specs() {
             // Bad input must reach the handler (an error), not "unknown tool".
@@ -1227,6 +1338,14 @@ mod tests {
             );
         }
         assert!(execute("NoSuchTool", &json!({})).is_none());
+        // These change the repository: bad input must not create a worktree
+        // (it did, once per test run, in this repository).
+        for name in ["EnterWorktree", "ExitWorktree"] {
+            assert!(
+                execute(name, &json!({"__bad": 1})).unwrap().is_err(),
+                "{name}"
+            );
+        }
     }
 
     #[test]

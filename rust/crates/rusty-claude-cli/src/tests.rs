@@ -339,6 +339,9 @@ fn git(args: &[&str], cwd: &Path) {
     );
 }
 
+/// Held by every test that changes or reads the environment or the current
+/// directory, `parse_args` included: its defaults (model, permission mode)
+/// come from both, and other tests change them.
 fn env_lock() -> crate::test_lock::Guard {
     crate::test_lock::lock()
 }
@@ -936,6 +939,7 @@ fn user_defined_aliases_resolve_before_provider_dispatch() {
 
 #[test]
 fn parses_version_flags_without_initializing_prompt_mode() {
+    let _guard = env_lock();
     assert_eq!(
         parse_args(&["--version".to_string()]).expect("args should parse"),
         CliAction::Version {
@@ -952,6 +956,7 @@ fn parses_version_flags_without_initializing_prompt_mode() {
 
 #[test]
 fn parses_permission_mode_flag() {
+    let _guard = env_lock();
     let args = vec!["--permission-mode=read-only".to_string()];
     assert_eq!(
         parse_args(&args).expect("args should parse"),
@@ -1132,6 +1137,7 @@ fn rejects_empty_allowed_tools_flag() {
 
 #[test]
 fn parses_system_prompt_options() {
+    let _guard = env_lock();
     // given: system-prompt options for cwd and date
     let args = vec![
         "system-prompt".to_string(),
@@ -1158,6 +1164,7 @@ fn parses_system_prompt_options() {
 
 #[test]
 fn parses_global_model_for_system_prompt() {
+    let _guard = env_lock();
     // given: a global OpenAI-compatible model before system-prompt
     let args = vec![
         "--model".to_string(),
@@ -1483,6 +1490,7 @@ fn login_and_logout_subcommands_point_to_the_repl_commands() {
 
 #[test]
 fn dump_manifests_subcommand_accepts_explicit_manifest_dir() {
+    let _guard = env_lock();
     assert_eq!(
         parse_args(&[
             "dump-manifests".to_string(),
@@ -1510,6 +1518,7 @@ fn dump_manifests_subcommand_accepts_explicit_manifest_dir() {
 
 #[test]
 fn parses_acp_command_surfaces() {
+    let _guard = env_lock();
     assert_eq!(
         parse_args(&["acp".to_string()]).expect("acp should parse"),
         CliAction::Acp {
@@ -1570,6 +1579,7 @@ fn acp_status_json_is_truthful_unsupported_contract() {
 
 #[test]
 fn local_command_help_flags_stay_on_the_local_parser_path() {
+    let _guard = env_lock();
     assert_eq!(
         parse_args(&["status".to_string(), "--help".to_string()])
             .expect("status help should parse"),
@@ -1604,6 +1614,7 @@ fn local_command_help_flags_stay_on_the_local_parser_path() {
 
 #[test]
 fn subcommand_help_flag_has_one_contract_across_all_subcommands_141() {
+    let _guard = env_lock();
     // #141: every documented subcommand must resolve `<subcommand> --help`
     // to a subcommand-specific help topic, never to global help, never to
     // an "unknown option" error, never to the subcommand's primary output.
@@ -2376,6 +2387,7 @@ fn parses_bare_export_subcommand_targeting_latest_session() {
 
 #[test]
 fn parses_export_subcommand_with_positional_output_path() {
+    let _guard = env_lock();
     // given
     let args = vec!["export".to_string(), "conversation.md".to_string()];
 
@@ -2395,6 +2407,7 @@ fn parses_export_subcommand_with_positional_output_path() {
 
 #[test]
 fn parses_export_subcommand_with_session_and_output_flags() {
+    let _guard = env_lock();
     // given
     let args = vec![
         "export".to_string(),
@@ -2420,6 +2433,7 @@ fn parses_export_subcommand_with_session_and_output_flags() {
 
 #[test]
 fn parses_export_subcommand_with_inline_flag_values() {
+    let _guard = env_lock();
     // given
     let args = vec![
         "export".to_string(),
@@ -2443,6 +2457,7 @@ fn parses_export_subcommand_with_inline_flag_values() {
 
 #[test]
 fn parses_export_subcommand_with_json_output_format() {
+    let _guard = env_lock();
     // given
     let args = vec![
         "--output-format=json".to_string(),
@@ -2466,6 +2481,7 @@ fn parses_export_subcommand_with_json_output_format() {
 
 #[test]
 fn rejects_unknown_export_options_with_helpful_message() {
+    let _guard = env_lock();
     // given
     let args = vec!["export".to_string(), "--bogus".to_string()];
 
@@ -2478,6 +2494,7 @@ fn rejects_unknown_export_options_with_helpful_message() {
 
 #[test]
 fn rejects_export_with_extra_positional_after_path() {
+    let _guard = env_lock();
     // given
     let args = vec![
         "export".to_string(),
@@ -2625,6 +2642,7 @@ fn short_tool_id_truncates_long_identifiers_with_ellipsis() {
 
 #[test]
 fn parses_json_output_for_mcp_and_skills_commands() {
+    let _guard = env_lock();
     assert_eq!(
         parse_args(&["--output-format=json".to_string(), "mcp".to_string()])
             .expect("json mcp should parse"),
@@ -2649,6 +2667,7 @@ fn parses_json_output_for_mcp_and_skills_commands() {
 
 #[test]
 fn single_word_slash_command_names_return_guidance_instead_of_hitting_prompt_mode() {
+    let _guard = env_lock();
     let error = parse_args(&["cost".to_string()]).expect_err("cost should return guidance");
     assert!(error.contains("slash command"));
     assert!(error.contains("/cost"));
@@ -2794,6 +2813,7 @@ fn parses_direct_agents_mcp_and_skills_slash_commands() {
 
 #[test]
 fn direct_slash_commands_surface_shared_validation_errors() {
+    let _guard = env_lock();
     let compact_error = parse_args(&["/compact".to_string(), "now".to_string()])
         .expect_err("invalid /compact shape should be rejected");
     assert!(compact_error.contains("Unexpected arguments for /compact."));
@@ -2829,6 +2849,7 @@ fn formats_unknown_slash_command_with_suggestions() {
 
 #[test]
 fn typoed_doctor_subcommand_returns_did_you_mean_error() {
+    let _guard = env_lock();
     let error = parse_args(&["doctorr".to_string()]).expect_err("doctorr should error");
     assert!(error.contains("unknown subcommand: doctorr."));
     assert!(error.contains("Did you mean"));
@@ -2837,6 +2858,7 @@ fn typoed_doctor_subcommand_returns_did_you_mean_error() {
 
 #[test]
 fn typoed_skills_subcommand_returns_did_you_mean_error() {
+    let _guard = env_lock();
     let error = parse_args(&["skilsl".to_string()]).expect_err("skilsl should error");
     assert!(error.contains("unknown subcommand: skilsl."));
     assert!(error.contains("skills"));
@@ -2844,6 +2866,7 @@ fn typoed_skills_subcommand_returns_did_you_mean_error() {
 
 #[test]
 fn unsupported_skills_actions_return_typed_error_683() {
+    let _guard = env_lock();
     let error = parse_args(&["skills".to_string(), "add".to_string()])
         .expect_err("skills add should error");
     assert!(
@@ -2871,6 +2894,7 @@ fn unsupported_skills_actions_return_typed_error_683() {
 
 #[test]
 fn typoed_status_subcommand_returns_did_you_mean_error() {
+    let _guard = env_lock();
     let error = parse_args(&["statuss".to_string()]).expect_err("statuss should error");
     assert!(error.contains("unknown subcommand: statuss."));
     assert!(error.contains("status"));
@@ -2878,6 +2902,7 @@ fn typoed_status_subcommand_returns_did_you_mean_error() {
 
 #[test]
 fn typoed_export_subcommand_returns_did_you_mean_error() {
+    let _guard = env_lock();
     let error = parse_args(&["exporrt".to_string()]).expect_err("exporrt should error");
     assert!(error.contains("unknown subcommand: exporrt."));
     assert!(error.contains("Did you mean"));
@@ -2886,6 +2911,7 @@ fn typoed_export_subcommand_returns_did_you_mean_error() {
 
 #[test]
 fn typoed_mcp_subcommand_returns_did_you_mean_error() {
+    let _guard = env_lock();
     let error = parse_args(&["mcpp".to_string()]).expect_err("mcpp should error");
     assert!(error.contains("unknown subcommand: mcpp."));
     assert!(error.contains("mcp"));
@@ -2893,6 +2919,7 @@ fn typoed_mcp_subcommand_returns_did_you_mean_error() {
 
 #[test]
 fn multi_word_prompt_still_bypasses_subcommand_typo_guard() {
+    let _guard = env_lock();
     assert_eq!(
         parse_args(&[
             "hello".to_string(),
@@ -2979,6 +3006,7 @@ fn formats_namespaced_omc_slash_command_with_contract_guidance() {
 
 #[test]
 fn parses_resume_flag_with_slash_command() {
+    let _guard = env_lock();
     let args = vec![
         "--resume".to_string(),
         "session.jsonl".to_string(),
@@ -2997,6 +3025,7 @@ fn parses_resume_flag_with_slash_command() {
 
 #[test]
 fn parses_resume_flag_without_path_as_latest_session() {
+    let _guard = env_lock();
     assert_eq!(
         parse_args(&["--resume".to_string()]).expect("args should parse"),
         CliAction::ResumeSession {
@@ -3020,6 +3049,7 @@ fn parses_resume_flag_without_path_as_latest_session() {
 
 #[test]
 fn parses_resume_flag_with_multiple_slash_commands() {
+    let _guard = env_lock();
     let args = vec![
         "--resume".to_string(),
         "session.jsonl".to_string(),
@@ -3044,6 +3074,7 @@ fn parses_resume_flag_with_multiple_slash_commands() {
 
 #[test]
 fn rejects_unknown_options_with_helpful_guidance() {
+    let _guard = env_lock();
     let error = parse_args(&["--resum".to_string()]).expect_err("unknown option should fail");
     assert!(error.contains("unknown option: --resum"));
     assert!(error.contains("Did you mean --resume?"));
@@ -3052,6 +3083,7 @@ fn rejects_unknown_options_with_helpful_guidance() {
 
 #[test]
 fn parses_resume_flag_with_slash_command_arguments() {
+    let _guard = env_lock();
     let args = vec![
         "--resume".to_string(),
         "session.jsonl".to_string(),
@@ -3076,6 +3108,7 @@ fn parses_resume_flag_with_slash_command_arguments() {
 
 #[test]
 fn parses_resume_flag_with_absolute_export_path() {
+    let _guard = env_lock();
     let args = vec![
         "--resume".to_string(),
         "session.jsonl".to_string(),
@@ -5780,6 +5813,7 @@ fn build_runtime_runs_plugin_lifecycle_init_and_shutdown() {
 
 #[test]
 fn rejects_invalid_reasoning_effort_value() {
+    let _guard = env_lock();
     let err = parse_args(&[
         "--reasoning-effort".to_string(),
         "turbo".to_string(),
@@ -5796,6 +5830,7 @@ fn rejects_invalid_reasoning_effort_value() {
 
 #[test]
 fn accepts_valid_reasoning_effort_values() {
+    let _guard = env_lock();
     for value in ["low", "medium", "high"] {
         let result = parse_args(&[
             "--reasoning-effort".to_string(),
