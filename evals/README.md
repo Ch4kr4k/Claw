@@ -14,12 +14,20 @@ scripts/run-evals.py --harness evals/harness/example   # a candidate harness
 scripts/run-evals.py --agent opencode --model opencode-go/kimi-k3  # OpenCode on the same tasks
 scripts/run-evals.py --claw rust/target/release/claw \
     --baseline evals/results/<before>.json --fail-on-regression
+scripts/run-evals.py --trend --only rename --model cybertiel  # a task over time
 ```
 
 Each run writes `evals/results/<time>-<model>.json` (git-ignored): per run
 pass/fail, seconds, model replies, tool calls, tokens, claw's error and the
 check's output. `--keep` keeps the scratch directories for a look at what
 the model did.
+
+Nearly every task passes on a good model, so the report also gives each
+task's median time and tool calls and its tokens. Against `--baseline` a task
+that got more than 1.5 times slower, or needs 1.5 times the tool calls, is
+marked (`slower`, `more calls`) beside any change in pass rate; only a lower
+pass rate counts for `--fail-on-regression`. `--trend` runs nothing: it lists
+each task across every results file in `--out`, oldest first.
 
 `--agent opencode` runs OpenCode instead, confined to the scratch directory
 and its own data, so the two can be compared on one model. The tasks that
@@ -74,7 +82,10 @@ scripts/optimize-harness.py --model local/qwen4-35b-a3b-uncensored \
    best harness, and writes a candidate into `candidate/`.
 3. The candidate is rejected if it has no hook, is over 200 KB, names a
    task, `.eval_check`, `evals/tasks` or `solution/`, or a hook fails,
-   hangs or prints non-JSON on a sample input.
+   hangs, prints non-JSON or answers outside the hook contract (a `hint`
+   that is not text, a `rewrite` without an `input` object) on one of its
+   sample inputs: several per hook, a turn's first request (no calls yet)
+   among them.
 4. The suite runs with the candidate. It becomes the best when it passes
    more runs (or as many in under 90% of the time) and no fewer runs of
    the `--holdout` tasks, whose failures the engineer never sees.

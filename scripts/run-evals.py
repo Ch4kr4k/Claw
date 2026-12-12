@@ -373,55 +373,125 @@ def self_test(tasks, root):
     return problems
 
 
+def median(values):
+    values = sorted(value for value in values if value is not None)
+    return values[len(values) // 2] if values else None
+
+
 def summarize(results):
     by_task = {}
     for result in results:
         by_task.setdefault(result["task"], []).append(result)
     rows = []
     for name, runs in sorted(by_task.items()):
-        passes = sum(run["passed"] for run in runs)
-        seconds = sorted(run["seconds"] for run in runs)
         rows.append({
             "task": name,
-            "passed": passes,
+            "passed": sum(run["passed"] for run in runs),
             "runs": len(runs),
-            "median_seconds": seconds[len(seconds) // 2],
+            "median_seconds": median(run["seconds"] for run in runs),
+            # Nearly every task passes: time, tool calls and tokens are
+            # what tells two runs apart.
+            "median_tool_calls": median(run.get("tool_calls") for run in runs),
+            "input_tokens": sum(run.get("input_tokens") or 0 for run in runs),
             "output_tokens": sum(run["output_tokens"] or 0 for run in runs),
         })
     return rows
 
 
-def pass_rates(path):
+def baseline_rows(path):
+    """The summary rows of an earlier results file, by task."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
-    return {row["task"]: row["passed"] / row["runs"] for row in data["summary"]}
+    return {row["task"]: row for row in data["summary"]}
+
+
+def pass_rates(path):
+    return {task: row["passed"] / row["runs"] for task, row in baseline_rows(path).items()}
+
+
+# How much slower or busier than its baseline a task may get before the
+# report says so (models vary run to run).
+COST_MARGIN = 1.5
+
+
+def cost_change(row, before):
+    """`slower`, `more calls` and the like against `before`, or ""."""
+    notes = []
+    for key, word in (("median_seconds", "slower"), ("median_tool_calls", "more calls")):
+        now, then = row.get(key), before.get(key)
+        if now is not None and then and now > then * COST_MARGIN:
+            notes.append(f"{word} ({then:g} -> {now:g})")
+    return ", ".join(notes)
 
 
 def print_report(rows, baseline=None):
+    """Prints the table; returns the tasks that pass less often than in
+    `baseline` (task -> its summary row there)."""
     width = max([len(row["task"]) for row in rows] + [4])
-    print(f"\n{'task':<{width}}  pass   time  out-tok" + ("  vs baseline" if baseline else ""))
+    print(f"\n{'task':<{width}}  pass   time  calls   in-tok  out-tok" + ("  vs baseline" if baseline else ""))
     total_pass = total_runs = 0
     regressions = []
     for row in rows:
         total_pass += row["passed"]
         total_runs += row["runs"]
+        calls = row.get("median_tool_calls")
         line = (
             f"{row['task']:<{width}}  {row['passed']}/{row['runs']:<3} "
-            f"{row['median_seconds']:>5.0f}s  {row['output_tokens']:>7}"
+            f"{row['median_seconds']:>5.0f}s  {'-' if calls is None else calls:>5}  "
+            f"{row.get('input_tokens', 0):>7}  {row['output_tokens']:>7}"
         )
         if baseline is not None:
             before = baseline.get(row["task"])
             now = row["passed"] / row["runs"]
             if before is None:
                 line += "  new"
-            elif now < before:
-                line += f"  WORSE ({before:.0%} -> {now:.0%})"
-                regressions.append(row["task"])
-            elif now > before:
-                line += f"  better ({before:.0%} -> {now:.0%})"
+            else:
+                then = before["passed"] / before["runs"]
+                if now < then:
+                    line += f"  WORSE ({then:.0%} -> {now:.0%})"
+                    regressions.append(row["task"])
+                elif now > then:
+                    line += f"  better ({then:.0%} -> {now:.0%})"
+                cost = cost_change(row, before)
+                if cost:
+                    line += f"  {cost}"
         print(line)
     rate = total_pass / total_runs if total_runs else 0.0
     print(f"\npassed {total_pass}/{total_runs} ({rate:.0%})")
     return regressions
+
+
+def print_trend(out_dir, only=None, model=None):
+    """Each task across the results files in `out_dir`, oldest first: pass
+    rate, median time and tool calls per run, to see whether a change of
+    claw or harness made a task faster or slower over time."""
+    files = sorted(Path(out_dir).glob("*.json"))
+    runs = []
+    for path in files:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if model and model not in str(data.get("model")):
+            continue
+        # From the runs, so files written before a column existed have it.
+        summary = summarize(data["results"]) if data.get("results") else data.get("summary", [])
+        runs.append((data.get("created", path.stem)[:8], data.get("model"), {row["task"]: row for row in summary}))
+    if not runs:
+        print(f"no results files in {out_dir}" + (f" for model {model}" if model else ""))
+        return 1
+    tasks = sorted({task for _, _, rows in runs for task in rows if not only or any(word in task for word in only)})
+    for task in tasks:
+        print(f"\n{task}")
+        for date, run_model, rows in runs:
+            row = rows.get(task)
+            if row is None:
+                continue
+            calls = row.get("median_tool_calls")
+            print(
+                f"  {date}  {row['passed']}/{row['runs']}  {row['median_seconds']:>5.0f}s  "
+                f"{'-' if calls is None else calls:>3} calls  {run_model}"
+            )
+    return 0
 
 
 def main(argv=None):
@@ -444,8 +514,11 @@ def main(argv=None):
     parser.add_argument("--harness", help="a harness directory to run with (CLAW_HARNESS_DIR; see docs/harness-hooks.md)")
     parser.add_argument("--out", default=str(RESULTS), help="where results files go")
     parser.add_argument("--fail-on-regression", action="store_true", help="exit 1 when a task passes less often than in --baseline")
+    parser.add_argument("--trend", action="store_true", help="show each task across the results files in --out (filter with --only, --model); no runs")
     parser.add_argument("--self-test", action="store_true", help="check the checks against workspace/ and solution/; no claw run")
     args = parser.parse_args(argv)
+    if args.trend:
+        return print_trend(args.out, args.only, args.model)
 
     # claw runs in each task's scratch directory: a relative path to it
     # (rust/target/debug/claw) must not be read from there.
@@ -494,7 +567,7 @@ def main(argv=None):
             shutil.rmtree(scratch, ignore_errors=True)
     results = run_suite(args, tasks)
     rows = summarize(results)
-    baseline = pass_rates(args.baseline) if args.baseline else None
+    baseline = baseline_rows(args.baseline) if args.baseline else None
     regressions = print_report(rows, baseline)
     write_results(args, results, rows)
     return 1 if args.fail_on_regression and regressions else 0
@@ -529,7 +602,13 @@ def write_results(args, results, rows, path=None):
     if path is None:
         out = Path(args.out)
         out.mkdir(parents=True, exist_ok=True)
-        path = out / f"{stamp}-{re.sub(r'[^A-Za-z0-9._-]+', '_', label)}.json"
+        name = f"{stamp}-{re.sub(r'[^A-Za-z0-9._-]+', '_', label)}"
+        path = out / f"{name}.json"
+        # Two runs in one second must not overwrite each other.
+        number = 2
+        while path.exists():
+            path = out / f"{name}-{number}.json"
+            number += 1
     path.write_text(json.dumps({
         "created": stamp,
         "agent": agent,

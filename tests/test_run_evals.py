@@ -90,6 +90,29 @@ class RunEvalsTest(unittest.TestCase):
         self.assertEqual((first['iterations'], first['tool_calls'], first['output_tokens']), (2, 1, 5))
         self.assertIn('passed', output)
 
+    def test_the_summary_counts_tool_calls_and_tokens(self) -> None:
+        self.run_main('--only', 'fix-off-by-one', '--repeat', '3')
+        row = self.results()['summary'][0]
+        self.assertEqual((row['median_tool_calls'], row['input_tokens']), (1, 30))
+
+    def test_a_slower_busier_task_is_noted_against_its_baseline(self) -> None:
+        before = {'passed': 1, 'runs': 1, 'median_seconds': 100, 'median_tool_calls': 4}
+        same = {**before, 'median_seconds': 120, 'median_tool_calls': 5}
+        worse = {**before, 'median_seconds': 300, 'median_tool_calls': 12}
+        self.assertEqual(self.runner.cost_change(same, before), '')
+        self.assertEqual(
+            self.runner.cost_change(worse, before), 'slower (100 -> 300), more calls (4 -> 12)'
+        )
+
+    def test_trend_lists_each_task_across_results_files(self) -> None:
+        self.run_main('--only', 'fix-off-by-one')
+        self.run_main('--only', 'fix-off-by-one')
+        code, output = self.run_main('--trend', '--only', 'fix-off-by-one')
+        self.assertEqual(code, 0)
+        lines = [line for line in output.splitlines() if 'fake/model' in line]
+        self.assertEqual(len(lines), 2, output)
+        self.assertIn('1 calls', lines[0])
+
     def test_doing_nothing_fails_and_counts_as_a_regression(self) -> None:
         self.run_main('--only', 'fix-off-by-one')
         baseline = sorted(self.out.glob('*.json'))[-1]

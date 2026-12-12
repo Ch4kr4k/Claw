@@ -200,17 +200,67 @@ def run_engineer(opts, workspace):
     return True, ""
 
 
+# Sample inputs per hook, as claw sends them (docs/harness-hooks.md). Several
+# per stage: a hook that only works on the one input it was tried on (a hint
+# hook that fails on the first request of a turn, with no calls yet) used to
+# pass and then fail on every real turn.
 SMOKE_INPUTS = {
-    "init_context": {"prompt": "Fix the failing test in this project."},
-    "hint": {
-        "thread": "t", "request": 2,
-        "last_calls": [{"name": "bash", "input": {"command": "python3 -m unittest"}}],
-        "last_results": [{"output": "FAILED (failures=1)", "is_error": False}],
-    },
-    "check_action": {"thread": "t", "tool": "bash", "input": {"command": "ls"}},
-    "recover": {"thread": "t", "tool": "bash", "input": {"command": "python3 -m unittest"},
-                "output": "AssertionError: 2 != 3", "is_error": True},
+    "init_context": [
+        {"prompt": "Fix the failing test in this project."},
+        {"prompt": ""},
+    ],
+    "hint": [
+        {"thread": "t", "request": 1, "last_calls": [], "last_results": []},
+        {
+            "thread": "t", "request": 2,
+            "last_calls": [{"name": "bash", "input": {"command": "python3 -m unittest"}}],
+            "last_results": [{"output": "FAILED (failures=1)", "is_error": False}],
+        },
+        {
+            "thread": "child-1", "request": 7,
+            "last_calls": [
+                {"name": "read_file", "input": {"path": "src/app.py"}},
+                {"name": "edit_file", "input": {"path": "src/app.py", "old_string": "a", "new_string": "b"}},
+            ],
+            "last_results": [
+                {"output": "1\tdef main():", "is_error": False},
+                {"output": "old_string not found", "is_error": True},
+            ],
+        },
+    ],
+    "check_action": [
+        {"thread": "t", "tool": "bash", "input": {"command": "ls"}},
+        {"thread": "t", "tool": "write_file", "input": {"path": "notes.txt", "content": "x"}},
+    ],
+    "recover": [
+        {"thread": "t", "tool": "bash", "input": {"command": "python3 -m unittest"},
+         "output": "AssertionError: 2 != 3", "is_error": True},
+        {"thread": "t", "tool": "read_file", "input": {"path": "README.md"},
+         "output": "", "is_error": False},
+    ],
 }
+
+# The text field each answer may carry (`check_action` is checked apart).
+ANSWER_TEXT = {"init_context": "context", "hint": "hint", "recover": "note"}
+
+
+def answer_problem(stage, answer):
+    """Why `answer` breaks the hook contract, or None."""
+    if not isinstance(answer, dict):
+        return "printed JSON that is not an object"
+    if stage in ANSWER_TEXT:
+        field = ANSWER_TEXT[stage]
+        if field in answer and not isinstance(answer[field], str):
+            return f"answered {field!r} with {type(answer[field]).__name__}, not text"
+        return None
+    decision = answer.get("decision")
+    if decision not in (None, "allow", "deny", "rewrite"):
+        return f"answered an unknown decision {decision!r}"
+    if decision == "deny" and not isinstance(answer.get("reason", ""), str):
+        return "answered a deny whose reason is not text"
+    if decision == "rewrite" and not isinstance(answer.get("input"), dict):
+        return "answered a rewrite without an input object"
+    return None
 
 
 def validate(candidate, tasks, sandbox):
@@ -231,29 +281,30 @@ def validate(candidate, tasks, sandbox):
         for stage in hooks:
             program = candidate / stage
             program.chmod(program.stat().st_mode | 0o111)
-            stdin = json.dumps({"stage": stage, "cwd": scratch, **SMOKE_INPUTS[stage]})
             command = [str(program)]
             if sandbox:
                 command = EVALS.sandbox_command(command, Path(scratch), readable=[candidate] if str(candidate).startswith("/tmp/") else [], writable=[])
-            try:
-                done = subprocess.run(command, input=stdin, capture_output=True, text=True,
-                                      timeout=HOOK_SMOKE_TIMEOUT, cwd=scratch)
-            except subprocess.TimeoutExpired:
-                return f"{stage} took longer than {HOOK_SMOKE_TIMEOUT}s on a sample input"
-            except OSError as error:
-                return f"{stage} could not run: {error}"
-            if done.returncode != 0:
-                return f"{stage} exited {done.returncode}: {done.stderr.strip()[-300:]}"
-            out = done.stdout.strip()
-            if out:
+            for sample in SMOKE_INPUTS[stage]:
+                stdin = json.dumps({"stage": stage, "cwd": scratch, **sample})
+                try:
+                    done = subprocess.run(command, input=stdin, capture_output=True, text=True,
+                                          timeout=HOOK_SMOKE_TIMEOUT, cwd=scratch)
+                except subprocess.TimeoutExpired:
+                    return f"{stage} took longer than {HOOK_SMOKE_TIMEOUT}s on a sample input"
+                except OSError as error:
+                    return f"{stage} could not run: {error}"
+                if done.returncode != 0:
+                    return f"{stage} exited {done.returncode} on {stdin[:200]}: {done.stderr.strip()[-300:]}"
+                out = done.stdout.strip()
+                if not out:
+                    continue
                 try:
                     answer = json.loads(out)
                 except ValueError:
                     return f"{stage} printed something other than JSON: {out[:200]}"
-                if not isinstance(answer, dict):
-                    return f"{stage} printed JSON that is not an object"
-                if stage == "check_action" and answer.get("decision") not in (None, "allow", "deny", "rewrite"):
-                    return f"check_action answered an unknown decision {answer.get('decision')!r}"
+                problem = answer_problem(stage, answer)
+                if problem:
+                    return f"{stage} {problem}"
     return None
 
 

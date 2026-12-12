@@ -136,6 +136,28 @@ class OptimizeHarnessTest(unittest.TestCase):
         self.assertIn('timed out', entry['note'])
         self.assertEqual(entry['verdict'], 'accepted')
 
+    def smoke(self, hook: str, body: str) -> str | None:
+        candidate = Path(self.tmp.name) / 'smoke' / hook
+        shutil.rmtree(candidate, ignore_errors=True)
+        candidate.mkdir(parents=True)
+        (candidate / hook).write_text('#!/usr/bin/env python3\nimport json, sys\nevent = json.load(sys.stdin)\n' + body)
+        return self.optimizer.validate(candidate, [{'name': 'fix-off-by-one'}], sandbox=False)
+
+    def test_smoke_runs_hooks_on_the_first_request_of_a_turn_too(self) -> None:
+        # Fine on the old single sample (request 2), fails with no calls yet.
+        problem = self.smoke('hint', 'print(json.dumps({"hint": event["last_calls"][0]["name"]}))\n')
+        self.assertIsNotNone(problem)
+        self.assertIn('hint exited', problem)
+
+    def test_smoke_checks_what_hooks_answer(self) -> None:
+        self.assertIn("not text", self.smoke('hint', 'print(json.dumps({"hint": 3}))\n'))
+        self.assertIn(
+            'without an input object',
+            self.smoke('check_action', 'print(json.dumps({"decision": "rewrite"}))\n'),
+        )
+        self.assertIsNone(self.smoke('hint', 'print(json.dumps({"hint": "read errors first"}))\n'))
+        self.assertIsNone(self.smoke('recover', 'print("")\n'))
+
     def test_acceptance_rule(self) -> None:
         better = self.optimizer.better
         best = {'passes': 3, 'holdout_passes': 1, 'seconds': 100}
