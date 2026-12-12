@@ -239,15 +239,34 @@ impl Harness {
     }
 }
 
+/// Starts a hook. A hook file written just before (the harness optimizer
+/// writes candidates, then runs them) can fail with "Text file busy" while a
+/// process forked meanwhile still holds the writer's descriptor: tried
+/// again a few times, as Go's os/exec does.
+fn spawn_hook(program: &Path) -> std::io::Result<std::process::Child> {
+    let mut attempt = 0;
+    loop {
+        let spawned = Command::new(program)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        match spawned {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 10 =>
+            {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Runs `program` with `input` on stdin; its stdout as JSON (`None` when
 /// it printed nothing).
 fn run_hook(program: &Path, input: &Value, timeout: Duration) -> Result<Option<Value>, String> {
-    let mut child = Command::new(program)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("could not run it: {error}"))?;
+    let mut child = spawn_hook(program).map_err(|error| format!("could not run it: {error}"))?;
     // Written and read on threads, so a hook that doesn't read its input or
     // prints a lot can't block on a full pipe.
     let mut stdin = child.stdin.take().expect("bug: stdin was piped");

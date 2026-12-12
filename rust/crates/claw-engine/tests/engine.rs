@@ -471,7 +471,9 @@ impl PermissionPrompter for Recorder {
 
 #[test]
 fn calls_needing_approval_go_to_the_prompter() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    // In the workspace: the sandbox gives commands a private /tmp, so a
+    // file written under the system temp dir never shows up outside.
+    let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
     let target = dir.path().join("out.txt");
     let target_text = target.display().to_string();
     for allow in [true, false] {
