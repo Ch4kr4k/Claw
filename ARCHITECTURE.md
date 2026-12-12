@@ -12,7 +12,7 @@ Line numbers below are approximate landmarks; the big files move often.
 ```text
 claw-code/
 ├── rust/                 # canonical Cargo workspace (12 crates) → `claw` binary
-├── src/  tests/          # Python porting/parity workspace + its unittest suite (not the runtime)
+├── tests/                # Python unittest suite for scripts/ (not the runtime)
 ├── docs/                 # topic guides and g0XX gate verification maps
 ├── scripts/              # fmt.sh, install-local.sh, dogfood-build.sh, roadmap helpers
 ├── ARCHITECTURE.md       # this file

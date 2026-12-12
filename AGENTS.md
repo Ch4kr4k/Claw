@@ -5,14 +5,13 @@
 **Branch:** feat/port-azh-subsystems
 
 ## OVERVIEW
-Claw Code: public Rust implementation of the `claw` CLI agent harness (Claude-Code-style). Canonical code lives in `rust/`; the repo is an agent-managed exhibit (harnesses plan/execute/verify per README), not a hand-operated product. `src/` is a companion Python porting/parity workspace, not production code.
+Claw Code: public Rust implementation of the `claw` CLI agent harness (Claude-Code-style). Canonical code lives in `rust/`; the repo is an agent-managed exhibit (harnesses plan/execute/verify per README), not a hand-operated product.
 
 ## STRUCTURE
 ```
 claw-code/
 ├── rust/      # canonical Cargo workspace: 12 crates, `claw` binary
-├── src/       # Python porting workspace + reference_data/ parity snapshots
-├── tests/     # Python unittest validation of src/ + scripts/ (stdlib unittest)
+├── tests/     # Python unittest validation of scripts/ (stdlib unittest)
 ├── docs/      # g0XX gate verification maps + topic docs
 ├── scripts/   # fmt.sh, install-local.sh, dogfood-build.sh, roadmap/board helpers
 ├── assets/    # README images only
@@ -39,8 +38,6 @@ claw-code/
 | Lean agent harness | rust/crates/claw-analog/src/lib.rs | lib+bin; tool loop over api+runtime |
 | RAG HTTP service | rust/crates/claw-rag-service/src/ | axum; SQLite + optional Qdrant |
 | Test mock server | rust/crates/mock-anthropic-service/ | SCENARIO_PREFIX scripted responses |
-| Python porting CLI | src/main.py | argparse: manifest, parity-audit, graphs |
-| Parity reference DB | src/reference_data/subsystems/ | 29 JSON snapshots of TS archive |
 
 ## CODE MAP
 | Symbol | Type | Location | Refs | Role |
@@ -69,7 +66,7 @@ claw-code/
 - Dual output paths everywhere: `render_x` + `render_x_json`; JSON errors to **stdout**, text errors to **stderr**
 - Tests: inline `#[cfg(test)] mod tests` primary; integration tests spawn `CARGO_BIN_EXE_claw` subprocess against mock-anthropic-service; tempfile everywhere; env-mutating tests serialize via env_lock/test_env_lock
 - Comments carry issue numbers (#824, #146); gate tests named by roadmap gate (g004_conformance.rs)
-- Python side: stdlib only, `python -m unittest`; src/ mixes camelCase (QueryEngine.py) and snake_case filenames
+- Python side (scripts/ and tests/): stdlib only, `python -m unittest`
 
 ## ANTI-PATTERNS (THIS PROJECT)
 - NEVER `cargo install claw-code` — crates.io stub is deprecated and installs `claw-code-deprecated.exe`; build from source
