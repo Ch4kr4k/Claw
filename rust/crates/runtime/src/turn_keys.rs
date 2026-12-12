@@ -73,6 +73,10 @@ pub mod screen {
     pub fn side_panel_width() -> Option<usize> {
         None
     }
+    #[must_use]
+    pub fn side_panel_shown() -> bool {
+        false
+    }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Mouse {

@@ -160,6 +160,8 @@ async fn mux(video: &[u8], audio: Option<&[u8]>) -> Result<Vec<u8>, String> {
     let dir = std::env::temp_dir().join(format!("pind-{}-{unique}", std::process::id()));
     {
         let mut b = std::fs::DirBuilder::new();
+        // Private to this user where permissions allow saying so.
+        #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
         b.create(&dir)
             .map_err(|e| format!("creating temp dir: {e}"))?;

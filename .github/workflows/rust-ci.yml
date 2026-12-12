@@ -104,6 +104,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust -> target
+      - name: Install system libraries
+        # claw-desktop's file dialog (rfd) builds against GTK 3.
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-3-dev
       - name: Run workspace tests
         run: cargo test --workspace
 
@@ -118,6 +121,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust -> target
+      - name: Install system libraries
+        # claw-desktop's file dialog (rfd) builds against GTK 3.
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-3-dev
       - name: Run workspace clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
