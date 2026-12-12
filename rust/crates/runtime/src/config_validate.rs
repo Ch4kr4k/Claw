@@ -413,6 +413,10 @@ const SANDBOX_FIELDS: &[FieldSpec] = &[
         name: "excludedCommands",
         expected: FieldType::StringArray,
     },
+    FieldSpec {
+        name: "hideSecrets",
+        expected: FieldType::Bool,
+    },
 ];
 
 const OAUTH_FIELDS: &[FieldSpec] = &[

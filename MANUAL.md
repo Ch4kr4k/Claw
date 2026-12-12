@@ -559,6 +559,17 @@ runs on your next `git commit`, `git status`, `cd` or claw start. `git add`,
 `write_file`/`edit_file` run in claw itself, so writing those paths (anything
 under `.git`) asks first, in every mode below full access.
 
+For a repository or files you do not trust, set `"sandbox": {"hideSecrets":
+true}`. Commands then get a clean environment (`PATH`, `HOME`, `USER`,
+`SHELL`, locale, `TERM`, `TZ`; no API keys, `SSH_AUTH_SOCK` or `DISPLAY`)
+and do not see `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.docker`,
+`~/.config/gh`, `~/.netrc`, `~/.git-credentials`, browser profiles,
+keyrings, `~/.claw`, `~/.claude`, your `XDG_RUNTIME_DIR` (session bus,
+agents, Wayland) or the docker, podman and system-bus sockets you can
+reach. ssh, git over ssh, docker and GUI programs then fail in the sandbox.
+`/sandbox` shows whether it is on. Only your own settings, or a project file
+you trusted, can turn it on or off.
+
 When a sandboxed command fails on a write the sandbox refuses (`Read-only file
 system`, `Permission denied`, `Operation not permitted`), its result tells the
 model so, and the model asks you to rerun it on the host (below). The same goes
@@ -1510,7 +1521,7 @@ file works as a template.
 | `customProviders` | `{id: {baseUrl, apiKeyEnv, apiKey, label, maxOutputTokens}}` | Extra OpenAI-compatible providers (`id/model`) |
 | `modelServers` | `{provider: {start, stop, health, stopOnExit}}` | Start/stop a model server (llama-gpu for `local/`) |
 | `permissions` | `{defaultMode, bashApproval, allow, ask, deny, deniedTools}` | Permission mode and rules (section 6) |
-| `sandbox` | `{enabled, namespaceRestrictions (true), networkIsolation (false), filesystemMode ("workspace-only"\|"off"\|"allow-list"), allowedMounts, excludedCommands}` | Command sandbox |
+| `sandbox` | `{enabled, namespaceRestrictions (true), networkIsolation (false), filesystemMode ("workspace-only"\|"off"\|"allow-list"), allowedMounts, excludedCommands, hideSecrets (false)}` | Command sandbox |
 | `trustedRoots` | `[path]` ([]) | Folders trusted without asking |
 | `hooks` | `{PreToolUse, PostToolUse, PostToolUseFailure: [command]}` | Commands run around tool calls |
 | `env` | `{NAME: value}` | Environment for claw and its commands |

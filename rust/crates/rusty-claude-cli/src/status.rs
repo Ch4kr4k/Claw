@@ -512,6 +512,7 @@ pub(crate) fn format_sandbox_report(status: &runtime::SandboxStatus) -> String {
   Filesystem mode   {}
   Filesystem active {}
   Allowed mounts    {}
+  Hide secrets      {}
   Markers           {}
   Fallback reason   {}",
         status.enabled,
@@ -529,6 +530,7 @@ pub(crate) fn format_sandbox_report(status: &runtime::SandboxStatus) -> String {
         } else {
             status.allowed_mounts.join(", ")
         },
+        status.requested.hide_secrets,
         if status.container_markers.is_empty() {
             "<none>".to_string()
         } else {
@@ -622,6 +624,7 @@ pub(crate) fn sandbox_json_value(status: &runtime::SandboxStatus) -> serde_json:
         "filesystem_mode": status.filesystem_mode.as_str(),
         "filesystem_active": status.filesystem_active,
         "allowed_mounts": status.allowed_mounts,
+        "hide_secrets": status.requested.hide_secrets,
         "markers": status.container_markers,
         "fallback_reason": status.fallback_reason,
         "active_components": {

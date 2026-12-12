@@ -2398,6 +2398,7 @@ fn parse_optional_sandbox_config(root: &JsonValue) -> Result<SandboxConfig, Conf
             "merged settings.sandbox",
         )?
         .unwrap_or_default(),
+        hide_secrets: optional_bool(sandbox, "hideSecrets", "merged settings.sandbox")?,
     })
 }
 

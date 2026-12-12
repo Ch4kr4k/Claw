@@ -35,6 +35,11 @@ pub struct SandboxConfig {
     /// (`sandbox.excludedCommands`, as in Claude Code): `docker`, or a
     /// prefix such as `git push`. See [`SandboxConfig::excludes`].
     pub excluded_commands: Vec<String>,
+    /// `sandbox.hideSecrets`: commands get a clean environment and do not
+    /// see credentials under `$HOME`, `XDG_RUNTIME_DIR` or container and
+    /// system-bus sockets. Off by default (ssh, docker and GUI programs need
+    /// them); see [`HOME_SECRETS`].
+    pub hide_secrets: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -44,6 +49,9 @@ pub struct SandboxRequest {
     pub network_isolation: bool,
     pub filesystem_mode: FilesystemIsolationMode,
     pub allowed_mounts: Vec<String>,
+    /// See [`SandboxConfig::hide_secrets`].
+    #[serde(default)]
+    pub hide_secrets: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -140,6 +148,7 @@ impl SandboxConfig {
                 .or(self.filesystem_mode)
                 .unwrap_or_default(),
             allowed_mounts: allowed_mounts_override.unwrap_or_else(|| self.allowed_mounts.clone()),
+            hide_secrets: self.hide_secrets.unwrap_or(false),
         }
     }
 }
@@ -325,6 +334,127 @@ fn writable_mounts(request: &SandboxRequest, cwd: &Path) -> std::io::Result<Vec<
 /// later: git hooks and config (`core.hooksPath`, `core.fsmonitor`), claw's
 /// own project config, direnv. A missing claw config file stays creatable;
 /// the trust gate (`project_trust`) ignores what it sets.
+/// With `hideSecrets`: the environment passed into the sandbox; the rest
+/// (API keys, `SSH_AUTH_SOCK`, `DISPLAY`, ...) is cleared.
+#[cfg(target_os = "linux")]
+const SANDBOX_ENV_ALLOWLIST: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "TERM",
+    "COLORTERM",
+    "NO_COLOR",
+    "TZ",
+];
+
+/// With `hideSecrets`: credentials and live sessions under `$HOME` that
+/// commands do not see. Folders become an empty tmpfs, files `/dev/null`.
+#[cfg(target_os = "linux")]
+pub const HOME_SECRETS: &[&str] = &[
+    ".ssh",
+    ".gnupg",
+    ".password-store",
+    ".aws",
+    ".azure",
+    ".kube",
+    ".docker",
+    ".config/gcloud",
+    ".config/gh",
+    ".config/hub",
+    ".netrc",
+    ".git-credentials",
+    ".pgpass",
+    ".my.cnf",
+    ".mozilla",
+    ".config/chromium",
+    ".config/google-chrome",
+    ".config/BraveSoftware",
+    ".local/share/keyrings",
+    ".claw",
+    ".claude",
+];
+
+/// With `hideSecrets`: sockets that reach a process outside the sandbox
+/// (container runtimes, the system bus). Connecting needs no write access
+/// to the filesystem, only to the socket.
+#[cfg(target_os = "linux")]
+const HOST_SOCKETS: &[&str] = &[
+    "/run/docker.sock",
+    "/var/run/docker.sock",
+    "/run/podman/podman.sock",
+    "/run/containerd/containerd.sock",
+    "/run/dbus/system_bus_socket",
+    "/var/run/dbus/system_bus_socket",
+];
+
+/// Mounts an empty folder or `/dev/null` over `path`. A symlink is never
+/// followed (one could be planted to redirect the mount) and is left alone.
+#[cfg(target_os = "linux")]
+fn hide_path(args: &mut Vec<String>, path: &Path) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    let target = path.to_string_lossy().into_owned();
+    if meta.is_dir() {
+        args.extend(["--tmpfs".to_string(), target]);
+    } else if !meta.file_type().is_symlink() {
+        args.extend(["--ro-bind".to_string(), "/dev/null".to_string(), target]);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn hide_host_secrets(args: &mut Vec<String>, uid: u32) {
+    if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+        if home.is_absolute() && home != Path::new("/") {
+            for relative in HOME_SECRETS {
+                hide_path(args, &home.join(relative));
+            }
+        }
+    }
+    // The session bus, systemd --user, Wayland, PipeWire, gpg-agent and
+    // ssh-agent listen here: `systemd-run --user` alone would escape.
+    let runtime_dir = env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("/run/user/{uid}")));
+    if runtime_dir.is_absolute() && runtime_dir != Path::new("/") {
+        hide_path(args, &runtime_dir);
+    }
+    for socket in HOST_SOCKETS {
+        // Only a socket this user may write to can be connected to.
+        // Mounting over one that is not (root's containerd.sock in a 0711
+        // folder) fails in bwrap and would take the whole sandbox down.
+        let socket = Path::new(socket);
+        if rustix::fs::access(socket, rustix::fs::Access::WRITE_OK).is_ok() {
+            hide_path(args, socket);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn clear_environment(args: &mut Vec<String>) {
+    args.push("--clearenv".to_string());
+    for name in SANDBOX_ENV_ALLOWLIST {
+        if let Some(value) = env::var_os(name) {
+            args.extend([
+                "--setenv".to_string(),
+                (*name).to_string(),
+                value.to_string_lossy().into_owned(),
+            ]);
+        }
+    }
+    args.extend([
+        "--setenv".to_string(),
+        "TMPDIR".to_string(),
+        "/tmp".to_string(),
+    ]);
+}
+
 #[cfg(target_os = "linux")]
 fn protect_execution_paths(args: &mut Vec<String>, root: &Path) {
     let git_dir = root.join(".git");
@@ -411,6 +541,12 @@ fn bubblewrap_command(
             ]
             .map(str::to_string),
         );
+        if request.hide_secrets {
+            // Before the writable roots, so a workspace under a hidden
+            // folder stays visible and writable.
+            hide_host_secrets(&mut args, uid);
+            clear_environment(&mut args);
+        }
         // Order matters, bwrap mounts in sequence: read-only root, writable
         // roots, then the execution paths read-only on top of them.
         let mounts = writable_mounts(request, &cwd)?;
@@ -480,6 +616,7 @@ mod tests {
             filesystem_mode: Some(FilesystemIsolationMode::WorkspaceOnly),
             allowed_mounts: vec!["logs".to_string()],
             excluded_commands: Vec::new(),
+            hide_secrets: None,
         };
 
         let request = config.resolve_request(
@@ -559,6 +696,65 @@ mod tests {
         assert!(!status.active);
         assert!(!status.filesystem_active);
         assert!(status.fallback_reason.unwrap().contains("allowedMounts"));
+    }
+
+    /// Runs `script` in the sandbox for `config` with `PROBE` set in the
+    /// environment claw passes on; `None` when Bubblewrap is unavailable.
+    fn run_in_sandbox(config: &SandboxConfig, script: &str) -> Option<String> {
+        let root = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let request = config.resolve_request(Some(true), None, Some(true), None, None);
+        let status = super::resolve_sandbox_status_for_request(&request, root.path());
+        if !status.active {
+            eprintln!(
+                "Bubblewrap integration unavailable: {:?}",
+                status.fallback_reason
+            );
+            return None;
+        }
+        let launcher = build_linux_sandbox_command(script, root.path(), &status)
+            .unwrap()
+            .unwrap();
+        let output = std::process::Command::new(launcher.program)
+            .args(launcher.args)
+            .envs(launcher.env)
+            .env("CLAW_SANDBOX_PROBE", "leak")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Some(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    #[test]
+    fn hide_secrets_hides_credentials_and_clears_the_environment() {
+        let config = SandboxConfig {
+            hide_secrets: Some(true),
+            ..SandboxConfig::default()
+        };
+        let script = "ls -A \"$HOME/.ssh\" 2>/dev/null | wc -l; env | cut -d= -f1";
+        let Some(stdout) = run_in_sandbox(&config, script) else {
+            return;
+        };
+        let mut lines = stdout.lines();
+        assert_eq!(lines.next().map(str::trim), Some("0"), "~/.ssh is visible");
+        let names: Vec<&str> = lines.collect();
+        assert!(!names.contains(&"CLAW_SANDBOX_PROBE"), "{names:?}");
+        assert!(
+            names.contains(&"PATH") && names.contains(&"TMPDIR"),
+            "{names:?}"
+        );
+    }
+
+    #[test]
+    fn by_default_commands_keep_the_environment() {
+        let script = "printenv CLAW_SANDBOX_PROBE";
+        let Some(stdout) = run_in_sandbox(&SandboxConfig::default(), script) else {
+            return;
+        };
+        assert_eq!(stdout.trim(), "leak");
     }
 
     #[test]

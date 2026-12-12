@@ -766,7 +766,10 @@ when requested. Missing backends, invalid mounts and denied namespaces fail
 closed. There is no unshare/plain-shell fallback or fake-root Portage environment.
 
 As in Claude Code, the sandbox confines writes, not reads: the environment and
-readable host files are inherited. Mounts are applied in order: read-only root,
+readable host files are inherited, unless `sandbox.hideSecrets` is set. Then
+bwrap gets `--clearenv` with a short allowlist, and `HOME_SECRETS`,
+`XDG_RUNTIME_DIR` and the reachable host sockets are covered (tmpfs, or
+`/dev/null` for files) before the writable roots are bound. Mounts are applied in order: read-only root,
 writable roots, then the paths that execute later outside the sandbox
 (`.git/hooks`, `.git/config`, `.envrc`, claw's project config) read-only inside
 each writable root. The file-writing tools run in claw itself, so
