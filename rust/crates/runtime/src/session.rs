@@ -689,12 +689,68 @@ impl Session {
         let needs_bootstrap = !path.exists() || fs::metadata(path)?.len() == 0;
         if needs_bootstrap {
             self.save_to_path(path)?;
-            return Ok(());
+        } else {
+            let mut file = OpenOptions::new().append(true).open(path)?;
+            writeln!(file, "{}", message_record(message).render())?;
         }
-
-        let mut file = OpenOptions::new().append(true).open(path)?;
-        writeln!(file, "{}", message_record(message).render())?;
+        append_to_transcript(path, message);
         Ok(())
+    }
+
+    /// Writes a running turn's `messages` so far next to the session file
+    /// ([`inflight_path`]), replacing what an earlier step wrote. The
+    /// session gets a turn's messages only when the turn (or a run of it)
+    /// ends; until then a crash or kill lost every step since.
+    pub fn write_inflight(&self, messages: &[ConversationMessage]) -> Result<(), SessionError> {
+        match self.persistence_path() {
+            Some(path) => write_inflight(path, messages),
+            None => Ok(()),
+        }
+    }
+
+    /// Removes the in-flight file: the turn's messages are in the session.
+    pub fn clear_inflight(&self) {
+        if let Some(path) = self.persistence_path() {
+            let _ = fs::remove_file(inflight_path(path));
+        }
+    }
+
+    /// Pushes the messages of a turn that never finished (claw was killed
+    /// or crashed while it ran), read from the in-flight file next to
+    /// `session_path`, then removes the file. Returns how many were
+    /// recovered.
+    pub fn recover_inflight(&mut self, session_path: &Path) -> Result<usize, SessionError> {
+        let path = inflight_path(session_path);
+        let Ok(contents) = fs::read_to_string(&path) else {
+            return Ok(0);
+        };
+        let mut recovered = Vec::new();
+        for line in contents.lines().filter(|line| !line.trim().is_empty()) {
+            // A line cut off mid-write ends the usable part.
+            let Ok(value) = JsonValue::parse(line) else {
+                break;
+            };
+            let Some(message) = value.as_object().and_then(|object| object.get("message")) else {
+                break;
+            };
+            recovered.push(ConversationMessage::from_json(message)?);
+        }
+        // A model reply whose tool calls never got results cannot be sent
+        // again: the provider wants every call answered.
+        while recovered.last().is_some_and(|message| {
+            message
+                .blocks
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolUse { .. }))
+        }) {
+            recovered.pop();
+        }
+        let count = recovered.len();
+        for message in recovered {
+            self.push_message(message)?;
+        }
+        let _ = fs::remove_file(&path);
+        Ok(count)
     }
 
     fn append_persisted_prompt_entry(
@@ -1113,6 +1169,58 @@ impl SessionPromptEntry {
             .and_then(|value| u64::try_from(value).ok())?;
         let text = object.get("text").and_then(JsonValue::as_str)?.to_string();
         Some(Self { timestamp_ms, text })
+    }
+}
+
+/// The file next to a session that keeps every message the session ever
+/// had, oldest first: compaction rewrites the session file without the
+/// messages it summarized, which left nothing to look back at when a long
+/// task went wrong. Never read by claw; for people (and agents) reviewing
+/// a session. Its extension keeps it out of session listings.
+#[must_use]
+pub fn transcript_path(session_path: &Path) -> PathBuf {
+    sibling_path(session_path, "transcript")
+}
+
+/// The file next to a session holding the running turn's messages so far
+/// (see [`Session::write_inflight`]).
+#[must_use]
+pub fn inflight_path(session_path: &Path) -> PathBuf {
+    sibling_path(session_path, "inflight")
+}
+
+/// [`Session::write_inflight`] for the session stored at `session_path`.
+pub fn write_inflight(
+    session_path: &Path,
+    messages: &[ConversationMessage],
+) -> Result<(), SessionError> {
+    let mut contents = String::new();
+    for message in messages {
+        contents.push_str(&message_record(message).render());
+        contents.push('\n');
+    }
+    write_atomic(&inflight_path(session_path), &contents)
+}
+
+fn sibling_path(session_path: &Path, suffix: &str) -> PathBuf {
+    let mut name = session_path
+        .file_name()
+        .map(std::ffi::OsStr::to_os_string)
+        .unwrap_or_default();
+    name.push(format!(".{suffix}"));
+    session_path.with_file_name(name)
+}
+
+/// Best effort: a transcript that cannot be written must not fail the
+/// session.
+fn append_to_transcript(session_path: &Path, message: &ConversationMessage) {
+    let record = message_record(message).render();
+    if let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(transcript_path(session_path))
+    {
+        let _ = writeln!(file, "{record}");
     }
 }
 
@@ -2066,5 +2174,67 @@ mod workspace_sessions_dir_tests {
             session.heartbeat_at(1_000, 500, false).liveness,
             SessionLiveness::TransportDead
         );
+    }
+}
+
+#[cfg(test)]
+mod inflight_tests {
+    use super::{inflight_path, transcript_path, ContentBlock, ConversationMessage, Session};
+
+    fn temp_session(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("claw-inflight-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("session-1-0.jsonl")
+    }
+
+    fn tool_use(id: &str) -> ConversationMessage {
+        ConversationMessage::assistant(vec![ContentBlock::ToolUse {
+            id: id.to_string(),
+            name: "bash".to_string(),
+            input: "{}".to_string(),
+        }])
+    }
+
+    #[test]
+    fn a_cut_off_turn_is_recovered_without_its_unanswered_call() {
+        let path = temp_session("recover");
+        let mut session = Session::new().with_persistence_path(path.clone());
+        session.push_user_text("before").unwrap();
+        let steps = vec![
+            ConversationMessage::user_text("solve it"),
+            tool_use("1"),
+            ConversationMessage::tool_result("1", "bash", "out", false),
+            tool_use("2"),
+        ];
+        session.write_inflight(&steps).unwrap();
+        assert!(inflight_path(&path).exists());
+
+        // claw stopped here; a new process loads the session.
+        let mut loaded = Session::load_from_path(&path).unwrap();
+        assert_eq!(loaded.recover_inflight(&path).unwrap(), 3);
+        assert_eq!(loaded.messages.len(), 4);
+        assert!(!inflight_path(&path).exists());
+        assert_eq!(loaded.recover_inflight(&path).unwrap(), 0);
+    }
+
+    #[test]
+    fn the_transcript_keeps_messages_a_compacted_save_drops() {
+        let path = temp_session("transcript");
+        let mut session = Session::new().with_persistence_path(path.clone());
+        session.push_user_text("first").unwrap();
+        session.push_user_text("second").unwrap();
+        // Compaction rewrites the session without the older messages.
+        session.messages.remove(0);
+        session.save_to_path(&path).unwrap();
+        session.push_user_text("third").unwrap();
+
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("first"));
+        let transcript = std::fs::read_to_string(transcript_path(&path)).unwrap();
+        let order = ["first", "second", "third"].map(|text| transcript.find(text).unwrap());
+        assert!(order[0] < order[1] && order[1] < order[2], "{transcript}");
+        // Not a session file: listings look for `.jsonl`.
+        assert!(transcript_path(&path).extension().unwrap() == "transcript");
     }
 }

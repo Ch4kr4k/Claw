@@ -221,8 +221,9 @@ pub use sandbox::{
     SandboxRequest, SandboxStatus,
 };
 pub use session::{
-    ContentBlock, ConversationMessage, MessageRole, Session, SessionCompaction, SessionError,
-    SessionFork, SessionHeartbeat, SessionLiveness, SessionPromptEntry,
+    inflight_path, transcript_path, write_inflight, ContentBlock, ConversationMessage, MessageRole,
+    Session, SessionCompaction, SessionError, SessionFork, SessionHeartbeat, SessionLiveness,
+    SessionPromptEntry,
 };
 pub use snapshots::{CheckpointRecord, CheckpointStack, GitSnapshots, RestoreAction};
 pub use sse::{IncrementalSseParser, SseEvent};

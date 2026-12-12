@@ -806,13 +806,35 @@ impl LiveCli {
     /// A turn on the Infinity engine: the session's messages seed the root
     /// thread and what the turn added is appended, as in the REPL.
     fn desktop_engine_attempt(&mut self, input: &str) -> &'static str {
-        let config = match self.engine_config() {
+        let mut recovery = crate::live_engine::TurnRecovery::default();
+        let mut sent = Self::with_job_notices(input);
+        loop {
+            match self.desktop_engine_run(&sent, input, &mut recovery) {
+                Ok(status) => return status,
+                Err(next) => sent = next,
+            }
+        }
+    }
+
+    /// One run of a turn: `prompt` is sent, `input` is what the user asked.
+    /// `Err` is what to send next when it stopped for a full context.
+    fn desktop_engine_run(
+        &mut self,
+        prompt: &str,
+        input: &str,
+        recovery: &mut crate::live_engine::TurnRecovery,
+    ) -> Result<&'static str, String> {
+        if let Err(error) = self.recover_inflight() {
+            emit(&json!({"ev": "error", "message": error.to_string()}));
+        }
+        let mut config = match self.engine_config() {
             Ok(config) => config,
             Err(error) => {
                 emit(&json!({"ev": "error", "message": error.to_string()}));
-                return "error";
+                return Ok("error");
             }
         };
+        config.compact_at = self.compact_at(recovery);
         let abort = runtime::HookAbortSignal::new();
         *CURRENT_ABORT
             .lock()
@@ -825,13 +847,13 @@ impl LiveCli {
             // One root thread id per session keeps a local server's prompt
             // cache from turn to turn.
             thread_id: Some(self.session.id.clone()),
+            checkpoint: Some(self.inflight_checkpoint()),
         };
-        let prompt = Self::with_job_notices(input);
         let history = self.runtime.session().messages.clone();
         let mut view = EngineView::default();
         let result = claw_engine::Engine::new(config).run_turn_blocking(
             &history,
-            &prompt,
+            prompt,
             control,
             |event| view.show(event),
         );
@@ -843,7 +865,7 @@ impl LiveCli {
             Ok(outcome) => outcome,
             Err(error) => {
                 emit(&json!({"ev": "error", "message": error.to_string()}));
-                return "error";
+                return Ok("error");
             }
         };
         if !TEXT_SENT.load(Ordering::Relaxed) {
@@ -855,13 +877,25 @@ impl LiveCli {
                 emit(&json!({"ev": "error", "message": error.to_string()}));
             }
         }
+        self.clear_inflight();
+        if outcome.context_full.is_some() {
+            // Before run_on compacts the session: the review reads it whole.
+            let messages = &self.runtime.session().messages;
+            crate::learning::at_pause(messages, &messages[messages.len().saturating_sub(added)..]);
+        }
         if outcome.interrupted {
             // Keep what the turn did, as the REPL does after Esc.
             let _ = self
                 .runtime
                 .session_mut()
                 .push_user_text("[Request interrupted by user]");
-            return "stopped";
+            return Ok("stopped");
+        }
+        if let Some(next) = self.run_on(prompt, input, &outcome, recovery) {
+            if let Some(event) = next.compaction {
+                emit(&json!({"ev": "notice", "text": crate::auto_compaction_notice(&event)}));
+            }
+            return Err(next.input);
         }
         let messages = &self.runtime.session().messages;
         crate::learning::after_turn(messages, &messages[messages.len().saturating_sub(added)..]);
@@ -874,7 +908,7 @@ impl LiveCli {
             "input_tokens": usage.input_tokens,
             "output_tokens": usage.output_tokens,
         }));
-        "done"
+        Ok("done")
     }
 
     /// How full the context window is, for the app's status bar.

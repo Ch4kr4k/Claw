@@ -221,6 +221,9 @@ impl SessionStore {
     pub fn delete_session(&self, reference: &str) -> Result<SessionHandle, SessionControlError> {
         let handle = self.resolve_reference(reference)?;
         fs::remove_file(&handle.path)?;
+        // Its full transcript and a running turn's steps go with it.
+        let _ = fs::remove_file(crate::session::transcript_path(&handle.path));
+        let _ = fs::remove_file(crate::session::inflight_path(&handle.path));
         Ok(handle)
     }
 

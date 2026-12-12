@@ -19,6 +19,7 @@ pub mod engine;
 pub mod guards;
 pub mod harness;
 pub mod history;
+pub mod pause;
 pub mod provider;
 pub mod reply;
 pub mod subagent;

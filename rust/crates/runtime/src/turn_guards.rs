@@ -557,10 +557,36 @@ pub const CUT_OFF_CONTINUE_PROMPT: &str =
     "<system-reminder>\nYour previous reply was cut off at the \
      output-token limit. Continue exactly where it stopped, without repeating what you already \
      wrote. Keep each reply and each tool call smaller.\n</system-reminder>";
-pub const CUT_OFF_TOOL_CALL_RESULT: &str = "This tool call was cut off: the reply reached the \
+pub const CUT_OFF_TOOL_CALL_RESULT: &str =
+    "<system-reminder>\nThis tool call was cut off: the reply reached the \
      output-token limit before the tool input was complete, so it was not run. Send less in \
      one call: for a large file, write the first part with write_file and add the rest in \
-     further edit_file calls.";
+     further edit_file calls.\n</system-reminder>";
+/// How [`CUT_OFF_TOOL_CALL_RESULT`] started in sessions saved before it was
+/// marked as a reminder.
+const UNMARKED_CUT_OFF_NOTE: &str = "This tool call was cut off: the reply reached the ";
+/// Sent to go on with a turn whose session was compacted midway: its prompt
+/// and work so far are in the session (or its summary).
+pub const COMPACTED_CONTINUE_PROMPT: &str =
+    "<system-reminder>\nThe conversation no longer fit the context window, so it was compacted. \
+     Continue with the user's request from where you were.\n</system-reminder>";
+
+/// What the user wrote in `text`, the text of a user message: without the
+/// reminders claw puts in front of it. `None` when all of it is claw's own
+/// (a reminder, a note about a cut-off reply).
+#[must_use]
+pub fn user_words(text: &str) -> Option<&str> {
+    const OPEN: &str = "<system-reminder>";
+    const CLOSE: &str = "</system-reminder>";
+    let mut rest = text.trim();
+    while rest.starts_with(OPEN) {
+        rest = match rest.find(CLOSE) {
+            Some(end) => rest[end + CLOSE.len()..].trim_start(),
+            None => "",
+        };
+    }
+    (!rest.is_empty() && !rest.starts_with(UNMARKED_CUT_OFF_NOTE)).then_some(rest)
+}
 /// Starts the prompt sent after a reply that ended while still thinking
 /// (cut off at the token limit, or stopped with nothing but thinking);
 /// clients can switch thinking off for that one request.
@@ -619,9 +645,9 @@ pub fn is_looped_reply(text: &str, cut_off: bool) -> bool {
 mod tests {
     use super::{
         follows_thinking_cut_off, is_repetition_dominated, is_runaway_repetition,
-        thinking_cut_off_prompt, CallVerdict, FailureGuard, RepeatGuard, VerifyGuard,
-        BLOCKED_REPEAT_STEPS_LIMIT, CUT_OFF_CONTINUE_PROMPT, CUT_OFF_TOOL_CALL_RESULT,
-        REPEATED_CALL_LIMIT, REPEATED_CALL_NOTE,
+        thinking_cut_off_prompt, user_words, CallVerdict, FailureGuard, RepeatGuard, VerifyGuard,
+        BLOCKED_REPEAT_STEPS_LIMIT, COMPACTED_CONTINUE_PROMPT, CUT_OFF_CONTINUE_PROMPT,
+        CUT_OFF_TOOL_CALL_RESULT, REPEATED_CALL_LIMIT, REPEATED_CALL_NOTE,
     };
 
     #[test]
@@ -744,5 +770,25 @@ mod tests {
         assert!(prompt.contains("so the answer is"));
         assert!(follows_thinking_cut_off(CUT_OFF_TOOL_CALL_RESULT));
         assert!(!follows_thinking_cut_off(CUT_OFF_CONTINUE_PROMPT));
+    }
+
+    #[test]
+    fn claw_notes_are_told_from_what_the_user_wrote() {
+        for note in [
+            CUT_OFF_TOOL_CALL_RESULT,
+            CUT_OFF_CONTINUE_PROMPT,
+            COMPACTED_CONTINUE_PROMPT,
+            "This tool call was cut off: the reply reached the output-token limit before",
+            &thinking_cut_off_prompt("so the answer is"),
+        ] {
+            assert_eq!(user_words(note), None, "{note}");
+        }
+        assert_eq!(user_words("fix the parser"), Some("fix the parser"));
+        assert_eq!(
+            user_words(
+                "<system-reminder>Current time: 2026-12-11 20:14.</system-reminder>\n\nfix it"
+            ),
+            Some("fix it")
+        );
     }
 }

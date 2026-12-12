@@ -44,6 +44,26 @@ fn env_guard_recovers_after_poisoning() {
 }
 
 #[test]
+fn an_unread_file_is_edited_when_old_string_matches_it_exactly() {
+    let root = temp_path("edit-unread-exact");
+    fs::create_dir_all(&root).expect("create root");
+    let file = root.join("NOTES.md");
+    let path = file.to_str().expect("utf-8 path");
+    // Seen with `cat`, not read_file.
+    fs::write(&file, "### 74e1e851\nok |= w + v\n").expect("seed file");
+    execute_tool(
+        "edit_file",
+        &json!({ "path": path, "old_string": "ok |= w + v", "new_string": "ok |= w ^ v" }),
+    )
+    .expect("the replaced text is exactly what the model saw");
+    assert_eq!(
+        fs::read_to_string(&file).expect("read"),
+        "### 74e1e851\nok |= w ^ v\n"
+    );
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[test]
 fn existing_files_must_be_read_before_they_are_changed() {
     let root = temp_path("read-before-write");
     fs::create_dir_all(&root).expect("create root");
@@ -51,25 +71,23 @@ fn existing_files_must_be_read_before_they_are_changed() {
     let path = file.to_str().expect("utf-8 path");
     fs::write(&file, "fn main() {}\n").expect("seed file");
 
-    let unread = execute_tool("write_file", &json!({ "path": path, "content": "x\n" }))
-        .expect_err("an unread file is refused");
-    assert!(
-        unread.contains("have not read it with read_file"),
-        "{unread}"
-    );
+    // Unread, and old_string not in it: refused, with the file's text,
+    // which then counts as read.
     let unread_edit = execute_tool(
         "edit_file",
-        &json!({ "path": path, "old_string": "main", "new_string": "start" }),
+        &json!({ "path": path, "old_string": "not there", "new_string": "start" }),
     )
-    .expect_err("edit_file is refused too");
-    assert!(unread_edit.contains("have not read it"), "{unread_edit}");
-
-    execute_tool("read_file", &json!({ "path": path })).expect("read");
+    .expect_err("an unread file is refused");
+    assert!(
+        unread_edit.contains("have not read it with read_file"),
+        "{unread_edit}"
+    );
+    assert!(unread_edit.contains("1\tfn main() {}"), "{unread_edit}");
     execute_tool(
         "edit_file",
         &json!({ "path": path, "old_string": "main", "new_string": "start" }),
     )
-    .expect("edit after read");
+    .expect("the refusal showed the text: the retry goes through");
     // Its own change counts as read: a second edit needs no re-read.
     execute_tool(
         "edit_file",
@@ -77,11 +95,25 @@ fn existing_files_must_be_read_before_they_are_changed() {
     )
     .expect("second edit");
 
-    // Someone else changes it: read it again first.
+    // Someone else changes it: refused, with the new text.
     fs::write(&file, "fn main() { changed(); }\n").expect("outside change");
     let stale = execute_tool("write_file", &json!({ "path": path, "content": "x\n" }))
         .expect_err("a file changed since the read is refused");
     assert!(stale.contains("changed since you last read it"), "{stale}");
+    assert!(stale.contains("changed();"), "{stale}");
+    // Even when old_string matches: someone else's change is not overwritten
+    // unseen.
+    let stale_edit_file = root.join("other.rs");
+    let stale_path = stale_edit_file.to_str().expect("utf-8 path");
+    fs::write(&stale_edit_file, "a\n").expect("seed");
+    execute_tool("read_file", &json!({ "path": stale_path })).expect("read");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&stale_edit_file, "a\nb from the user\n").expect("outside change");
+    execute_tool(
+        "edit_file",
+        &json!({ "path": stale_path, "old_string": "a", "new_string": "c" }),
+    )
+    .expect_err("changed since the read");
 
     // New files need no read.
     let new_file = root.join("new.rs");

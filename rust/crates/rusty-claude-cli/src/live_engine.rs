@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 
 use claw_engine::{AgentEvent, Engine, EngineConfig, EngineEvent, ToolActivity, TurnControl};
 
+use runtime::turn_guards::COMPACTED_CONTINUE_PROMPT;
+
 #[allow(clippy::wildcard_imports)]
 use crate::*;
 
@@ -49,9 +51,30 @@ fn normalized_input(input: &str) -> String {
         .map_or_else(|_| input.to_string(), |value| value.to_string())
 }
 
-/// Sent after a turn that overflowed mid-way was compacted: its prompt and
-/// work so far are in the session (or its summary).
-const OVERFLOW_CONTINUE: &str = "The conversation no longer fit the context window, so it was compacted. Continue with my request from where you were.";
+/// How a turn is being run on after its context filled up midway.
+#[derive(Default)]
+pub(crate) struct TurnRecovery {
+    /// The turn overflowed the window once already: compacting harder is
+    /// tried once.
+    overflowed: bool,
+    /// Runs in a row that were full again within [`SHORT_RUN`] replies.
+    short_runs: usize,
+    /// Compacting no longer frees enough room: the turn goes on without
+    /// pausing for it (until it ends or overflows).
+    no_pause: bool,
+}
+
+/// A run that filled the context with this many model replies or fewer.
+const SHORT_RUN: usize = 2;
+/// How many short runs in a row turn pausing off.
+const MAX_SHORT_RUNS: usize = 2;
+
+/// What [`LiveCli::run_on`] sends next, and what it did to make room.
+pub(crate) struct RunOn {
+    pub(crate) input: String,
+    /// What was cleared, if the session could be compacted.
+    pub(crate) compaction: Option<runtime::AutoCompactionEvent>,
+}
 
 /// The engine's thread tools: they have no claw tool activity, so their
 /// calls are shown when the model makes them.
@@ -70,19 +93,26 @@ impl LiveCli {
         &mut self,
         input: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        self.run_engine_turn_attempt(input, input, false)
+        self.recover_inflight()?;
+        let mut recovery = TurnRecovery::default();
+        let mut sent = input.to_string();
+        while let Some(next) = self.run_engine_turn_attempt(&sent, input, &mut recovery)? {
+            sent = next;
+        }
+        Ok(())
     }
 
-    /// One try of [`Self::run_engine_turn`]: `input` is sent, `request` is
-    /// the user's prompt (kept through compaction); `retried` is set on the
-    /// try after a context overflow.
+    /// One run of [`Self::run_engine_turn`]: `input` is sent, `request` is
+    /// the user's prompt (kept through compaction). Returns what to send
+    /// next when the turn stopped because its context was full.
     fn run_engine_turn_attempt(
         &mut self,
         input: &str,
         request: &str,
-        retried: bool,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+        recovery: &mut TurnRecovery,
+    ) -> Result<Option<String>, Box<dyn std::error::Error>> {
         let mut config = self.engine_config()?;
+        config.compact_at = self.compact_at(recovery);
         config.hook_progress = Some(Arc::new(show_hook_progress));
         let history = self.runtime.session().messages.clone();
         runtime::turn_keys::set_activity_color(&render::activity_color(render::current_theme()));
@@ -95,6 +125,7 @@ impl LiveCli {
             // One root thread id per session keeps the system prompt the same
             // from turn to turn, so a local server's prompt cache holds.
             thread_id: Some(self.session.id.clone()),
+            checkpoint: Some(self.inflight_checkpoint()),
         };
         let mut spinner = Spinner::new();
         let mut stdout = io::stdout();
@@ -127,16 +158,26 @@ impl LiveCli {
         for message in outcome.messages.iter().cloned() {
             self.runtime.session_mut().push_message(message)?;
         }
-        if outcome.context_overflow && !retried {
-            if let Some(next) = self.recover_from_overflow(input, request, &outcome) {
-                spinner.fail(
-                    "context full: compacted the conversation, trying again",
+        self.clear_inflight();
+        if outcome.context_full.is_some() {
+            // Before run_on compacts the session: the review reads it whole.
+            let messages = &self.runtime.session().messages;
+            learning::at_pause(
+                messages,
+                &messages[messages.len().saturating_sub(outcome.messages.len())..],
+            );
+        }
+        if let Some(next) = self.run_on(input, request, &outcome, recovery) {
+            if let Some(event) = next.compaction {
+                println!("\n{}", auto_compaction_notice(&event));
+                spinner.finish(
+                    "context full: compacted the conversation, going on",
                     TerminalRenderer::new().color_theme(),
                     &mut stdout,
                 )?;
-                self.persist_session()?;
-                return self.run_engine_turn_attempt(&next, request, true);
             }
+            self.persist_session()?;
+            return Ok(Some(next.input));
         }
         self.pending_attachments.clear();
         let messages = &self.runtime.session().messages;
@@ -174,7 +215,46 @@ impl LiveCli {
             println!("{}", auto_compaction_notice(&event));
         }
         self.persist_session()?;
-        Ok(())
+        Ok(None)
+    }
+
+    /// When a run of a turn pauses for compaction: at the threshold turns
+    /// are compacted at, unless that stopped helping.
+    pub(crate) fn compact_at(&self, recovery: &TurnRecovery) -> Option<u64> {
+        (!recovery.no_pause).then(|| u64::from(effective_auto_compaction_threshold(&self.model)))
+    }
+
+    /// After a run whose messages are in the session: when it stopped for a
+    /// full context, not because it was done, the session is compacted and
+    /// what to send to go on comes back. `sent` is what the run was sent,
+    /// `request` the user's prompt.
+    pub(crate) fn run_on(
+        &mut self,
+        sent: &str,
+        request: &str,
+        outcome: &claw_engine::TurnOutcome,
+        recovery: &mut TurnRecovery,
+    ) -> Option<RunOn> {
+        if outcome.context_overflow && !recovery.overflowed {
+            let (event, input) = self.recover_from_overflow(sent, request, outcome)?;
+            recovery.overflowed = true;
+            return Some(RunOn {
+                input,
+                compaction: Some(event),
+            });
+        }
+        outcome.context_full?;
+        let event = self.after_engine_turn(request, outcome);
+        if outcome.summary.completions <= SHORT_RUN {
+            recovery.short_runs += 1;
+        } else {
+            recovery.short_runs = 0;
+        }
+        recovery.no_pause = event.is_none() || recovery.short_runs >= MAX_SHORT_RUNS;
+        Some(RunOn {
+            input: COMPACTED_CONTINUE_PROMPT.to_string(),
+            compaction: event,
+        })
     }
 
     /// After a turn that failed because the conversation no longer fit the
@@ -182,18 +262,17 @@ impl LiveCli {
     /// turn, and the text to send next comes back: the prompt again when
     /// the engine dropped it, else a note to carry on. `None` when nothing
     /// could be compacted (trying again would fail the same way).
-    pub(crate) fn recover_from_overflow(
+    fn recover_from_overflow(
         &mut self,
         input: &str,
         request: &str,
         outcome: &claw_engine::TurnOutcome,
-    ) -> Option<String> {
+    ) -> Option<(runtime::AutoCompactionEvent, String)> {
         let event = self
             .runtime
             .runtime
             .as_mut()?
             .compact_after_overflow(request)?;
-        println!("{}", auto_compaction_notice(&event));
         let sent = outcome.messages.iter().any(|message| {
             message.role == MessageRole::User
                 && message
@@ -201,11 +280,12 @@ impl LiveCli {
                     .iter()
                     .any(|block| matches!(block, ContentBlock::Text { text } if text == input))
         });
-        Some(if sent {
-            OVERFLOW_CONTINUE.to_string()
+        let next = if sent {
+            COMPACTED_CONTINUE_PROMPT.to_string()
         } else {
             input.to_string()
-        })
+        };
+        Some((event, next))
     }
 
     /// After an engine turn: its usage is recorded (`/cost`), and when its
@@ -237,14 +317,20 @@ impl LiveCli {
         &mut self,
         input: &str,
     ) -> Result<runtime::TurnSummary, Box<dyn std::error::Error>> {
+        self.recover_inflight()?;
         let mut sent = input.to_string();
-        let mut retried = false;
+        let mut recovery = TurnRecovery::default();
+        // What the runs before a compaction did, for the turn's totals.
+        let mut earlier: Vec<claw_engine::TurnOutcome> = Vec::new();
+        let mut compactions: Vec<runtime::AutoCompactionEvent> = Vec::new();
         let outcome = loop {
-            let config = self.engine_config()?;
+            let mut config = self.engine_config()?;
+            config.compact_at = self.compact_at(&recovery);
             let history = self.runtime.session().messages.clone();
             let control = TurnControl {
                 attachments: self.pending_attachments.clone(),
                 thread_id: Some(self.session.id.clone()),
+                checkpoint: Some(self.inflight_checkpoint()),
                 ..TurnControl::default()
             };
             let outcome =
@@ -252,24 +338,37 @@ impl LiveCli {
             for message in outcome.messages.iter().cloned() {
                 self.runtime.session_mut().push_message(message)?;
             }
-            if outcome.context_overflow && !retried {
-                if let Some(next) = self.recover_from_overflow(&sent, input, &outcome) {
-                    retried = true;
-                    sent = next;
-                    continue;
-                }
+            self.clear_inflight();
+            let Some(next) = self.run_on(&sent, input, &outcome, &mut recovery) else {
+                break outcome;
+            };
+            // Not on stdout: that is the JSON the caller reads.
+            if let Some(event) = next.compaction {
+                eprintln!("{}", auto_compaction_notice(&event));
+                compactions.push(event);
             }
-            break outcome;
+            sent = next.input;
+            earlier.push(outcome);
         };
         self.pending_attachments.clear();
-        let compaction = self.after_engine_turn(input, &outcome);
+        compactions.extend(self.after_engine_turn(input, &outcome));
         self.persist_session()?;
         // Nothing drawn means nothing said: the caller has to hear of it.
         if let Some(error) = outcome.failed {
             return Err(error.into());
         }
         let mut summary = turn_summary(&outcome);
-        summary.auto_compaction = compaction;
+        for run in earlier.iter().rev() {
+            prepend_run(&mut summary, turn_summary(run));
+        }
+        summary.auto_compaction =
+            compactions
+                .into_iter()
+                .reduce(|total, event| runtime::AutoCompactionEvent {
+                    removed_message_count: total.removed_message_count
+                        + event.removed_message_count,
+                    pruned_tool_results: total.pruned_tool_results + event.pruned_tool_results,
+                });
         Ok(summary)
     }
 
@@ -468,6 +567,20 @@ pub(crate) fn turn_summary(outcome: &claw_engine::TurnOutcome) -> runtime::TurnS
         usage,
         auto_compaction: None,
     }
+}
+
+/// Puts an earlier run of the same turn in front of `summary`.
+pub(crate) fn prepend_run(summary: &mut runtime::TurnSummary, mut run: runtime::TurnSummary) {
+    run.assistant_messages
+        .append(&mut summary.assistant_messages);
+    summary.assistant_messages = run.assistant_messages;
+    run.tool_results.append(&mut summary.tool_results);
+    summary.tool_results = run.tool_results;
+    summary.iterations += run.iterations;
+    summary.usage.input_tokens += run.usage.input_tokens;
+    summary.usage.output_tokens += run.usage.output_tokens;
+    summary.usage.cache_creation_input_tokens += run.usage.cache_creation_input_tokens;
+    summary.usage.cache_read_input_tokens += run.usage.cache_read_input_tokens;
 }
 
 /// The tools a request offers, as the classic loop sends them

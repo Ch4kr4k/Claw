@@ -492,7 +492,7 @@ pub(crate) fn run_write_file(input: WriteFileInput) -> Result<String, String> {
 #[allow(clippy::needless_pass_by_value)]
 pub(crate) fn run_edit_file(input: EditFileInput) -> Result<String, String> {
     let workspace = tool_workspace(&input.path, false)?;
-    require_file_seen(&input.path)?;
+    require_file_seen_for_edit(&input.path, &input.old_string)?;
     let output = edit_file_in_workspace(
         &input.path,
         &input.old_string,
@@ -641,24 +641,100 @@ pub(crate) fn line_delta(old: &str, new: &str) -> (usize, usize) {
 }
 
 pub(crate) fn require_file_seen(path: &str) -> Result<(), String> {
+    match file_seen_state(path) {
+        SeenState::Seen => Ok(()),
+        SeenState::Changed(canonical) => Err(refusal_with_contents(
+            path,
+            &format!(
+                "{} changed since you last read it (the user, a formatter or a command changed it).",
+                canonical.display()
+            ),
+        )),
+        SeenState::Unread(canonical) => Err(refusal_with_contents(
+            path,
+            &format!(
+                "{} exists but you have not read it with read_file yet. Output of cat or other bash commands does not count.",
+                canonical.display()
+            ),
+        )),
+    }
+}
+
+/// [`require_file_seen`] for `edit_file`: a file never read with
+/// `read_file` may still be edited when `old_string` is in it exactly, as
+/// the text being replaced is then exactly what the model saw (by `cat`,
+/// say). A model that had read a file with `cat` wrote a 3,000-token edit,
+/// was refused, and lost the edit to the compaction that followed. A file
+/// changed since it was read is still refused.
+fn require_file_seen_for_edit(path: &str, old_string: &str) -> Result<(), String> {
+    if let SeenState::Unread(canonical) = file_seen_state(path) {
+        if !old_string.is_empty()
+            && std::fs::read_to_string(&canonical)
+                .is_ok_and(|contents| contents.contains(old_string))
+        {
+            return Ok(());
+        }
+    }
+    require_file_seen(path)
+}
+
+enum SeenState {
+    /// Read (or written) and unchanged since, or not an existing file.
+    Seen,
+    Changed(PathBuf),
+    Unread(PathBuf),
+}
+
+fn file_seen_state(path: &str) -> SeenState {
     let Some((canonical, stamp)) = file_stamp(path) else {
-        return Ok(());
+        return SeenState::Seen;
     };
-    match seen_files()
+    let seen = seen_files()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(&canonical)
-    {
-        Some(seen) if *seen == stamp => Ok(()),
-        Some(_) => Err(format!(
-            "{} changed since you last read it (the user, a formatter or a command changed it). Read it again with read_file before changing it.",
-            canonical.display()
-        )),
-        None => Err(format!(
-            "{} exists but you have not read it with read_file yet. Read it first (the part you change is enough), then change it with edit_file. Output of cat or other bash commands does not count.",
-            canonical.display()
-        )),
+        .copied();
+    match seen {
+        Some(seen) if seen == stamp => SeenState::Seen,
+        Some(_) => SeenState::Changed(canonical),
+        None => SeenState::Unread(canonical),
     }
+}
+
+/// The most of a refused file's text shown in the refusal.
+const REFUSAL_CONTENT_LINES: usize = 400;
+const REFUSAL_CONTENT_CHARS: usize = 24_000;
+
+/// `reason`, then the file's current text (as read_file numbers it), which
+/// counts as reading it: the model can redo the change at once instead of
+/// spending a step (and, on a small window, its context) on a read.
+fn refusal_with_contents(path: &str, reason: &str) -> String {
+    let Some((canonical, _)) = file_stamp(path) else {
+        return reason.to_string();
+    };
+    let Ok(contents) = std::fs::read_to_string(&canonical) else {
+        return format!("{reason} Read it with read_file, then make the change again.");
+    };
+    let total = contents.lines().count();
+    let mut shown = String::new();
+    let mut lines = 0;
+    for (number, line) in contents.lines().enumerate() {
+        if lines == REFUSAL_CONTENT_LINES || shown.len() + line.len() > REFUSAL_CONTENT_CHARS {
+            break;
+        }
+        shown.push_str(&format!("{}\t{line}\n", number + 1));
+        lines += 1;
+    }
+    note_file_seen(path);
+    let rest = if lines < total {
+        format!(" Lines 1-{lines} of {total} are below; read_file with an offset shows the rest.")
+    } else {
+        String::new()
+    };
+    format!(
+        "{reason} Its current text is below and now counts as read: make the change again against it, \
+         copying old_string exactly (without the line numbers).{rest}\n\n{shown}"
+    )
 }
 
 #[allow(clippy::needless_pass_by_value)]

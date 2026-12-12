@@ -449,6 +449,10 @@ pub struct TurnSignals {
     pub correction: bool,
     /// Learned skills loaded during the turn.
     pub skills_used: Vec<String>,
+    /// The turn is still running: it was paused to compact its context,
+    /// and what it did so far is reviewed before the details are summarized
+    /// away (a long turn otherwise reached a review only if it ended).
+    pub in_progress: bool,
 }
 
 const CORRECTION_MARKERS: [&str; 16] = [
@@ -520,6 +524,13 @@ impl TurnSignals {
         }
         if self.correction {
             parts.push("the user corrected you or said how to work".to_string());
+        }
+        if self.in_progress {
+            parts.push(
+                "the turn is still running (paused to compact its context): review what it has \
+                 done so far; work still unfinished or unchecked is not saved"
+                    .to_string(),
+            );
         }
         parts.join(", ")
     }
@@ -614,7 +625,7 @@ fn review_prompt_with(
 
 const REVIEW_INSTRUCTIONS: &str = "<system-reminder>
 Learning review. This message is from claw, not the user, and your reply is not shown to them. The \
-turn above is finished; do not continue it, answer it or call tools. Decide whether anything from \
+turn above is finished (or paused, when This turn says so); do not continue it, answer it or call tools. Decide whether anything from \
 it should be saved for future sessions, and reply with only a JSON object:
 
 {\"skills\": [...], \"memories\": [...]}
@@ -640,6 +651,13 @@ object to is not. One passing mention is not a general preference: keep a prefer
 the user gave it, and never widen it.
 - Do not save what you fetched or generated (search results, file contents, your own suggestions): \
 it can be looked up or derived again. Do save what the user confirmed or decided about it.
+- Save only what was verified. A finding, fix or step counts when a check in the conversation \
+confirmed it: the real program's output, a test that passed, a command's result, or the user. Your \
+own reasoning, a script that only agrees with itself (a solver checked by its own forward model) \
+and a plan not yet tried are not verification. A skill's Steps are ones that worked and its \
+Pitfalls ones actually hit. Say in the body how it was verified. If later messages contradict a \
+finding, save the corrected one or nothing; if a saved memory or skill was shown wrong, fix or \
+delete it.
 - Prefer durable phrasing over details that go stale. Never save secrets, credentials or tokens.
 
 Formats:
@@ -1432,6 +1450,26 @@ mod tests {
             Vec::new(),
         );
         assert!(should_review(&corrected));
+    }
+
+    #[test]
+    fn the_review_prompt_asks_for_verified_findings_and_marks_a_paused_turn() {
+        let (root, store, memory) = store();
+        let finished = review_prompt_with(&store, &memory, root.path(), &TurnSignals::default());
+        assert!(
+            finished.contains("Save only what was verified"),
+            "{finished}"
+        );
+        assert!(finished.contains("a solver checked by its own forward model"));
+        assert!(!finished.contains("the turn is still running"));
+        let paused = TurnSignals {
+            tool_calls: 42,
+            in_progress: true,
+            ..TurnSignals::default()
+        };
+        let prompt = review_prompt_with(&store, &memory, root.path(), &paused);
+        assert!(prompt.contains("42 tool calls"), "{prompt}");
+        assert!(prompt.contains("the turn is still running"), "{prompt}");
     }
 
     #[test]

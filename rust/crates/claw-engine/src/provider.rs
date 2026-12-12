@@ -18,7 +18,7 @@ use api::{
     Usage as ClawUsage,
 };
 use async_trait::async_trait;
-use futures_util::stream;
+use futures_util::{stream, StreamExt};
 use infinity_provider_protocol::{
     AssistantContent, CompletionError, CompletionRequest, ErrorClass, FinalResponse, Image,
     ImageSource, Message, ModelEntry, ModelProvider, ModelStream, Reasoning, ReasoningContent,
@@ -458,6 +458,8 @@ pub struct ClawPrompt {
     /// The harness's `hint` hook, asked before every request (see
     /// [`crate::harness`]).
     pub harness: Option<std::sync::Arc<crate::harness::Harness>>,
+    /// Ends the turn early once the context is full (see [`crate::pause`]).
+    pub pause: Option<std::sync::Arc<crate::pause::ContextPause>>,
 }
 
 /// See [`ClawPrompt::resolve_name`].
@@ -490,13 +492,25 @@ impl ModelProvider for ClawPrompt {
         // at once never yields otherwise, and the turn's control task (stop,
         // queued prompts, a sub-agent's reply cap) would never run.
         tokio::task::yield_now().await;
+        let thread = crate::reply::thread_of(request.preamble.as_deref());
+        let stuck = self.guards.as_ref().and_then(|guards| guards.stuck());
+        if stuck.is_none()
+            && self
+                .pause
+                .as_ref()
+                .is_some_and(|pause| pause.is_due(&thread, &request.chat_history))
+        {
+            return Ok(Box::pin(stream::iter([Ok(StreamChunk::Final(
+                FinalResponse { usage: None },
+            ))])));
+        }
         let made = self
             .completions
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             + 1;
         // A thread stuck sending a blocked call gets no more replies; the
         // engine ends the turn with a note.
-        if let Some(tool) = self.guards.as_ref().and_then(|guards| guards.stuck()) {
+        if let Some(tool) = stuck {
             return Err(CompletionError::provider(
                 ErrorClass::Fatal,
                 format!("stopped: the model kept repeating a blocked `{tool}` call"),
@@ -508,7 +522,6 @@ impl ModelProvider for ClawPrompt {
                 format!("stopped: the turn reached its limit of {max} model replies"),
             ));
         }
-        let thread = crate::reply::thread_of(request.preamble.as_deref());
         request.preamble = request
             .preamble
             .map(|preamble| strip_base_prompt(&preamble));
@@ -572,7 +585,9 @@ impl ModelProvider for ClawPrompt {
         .inspect_err(|error| self.watch.note_error(&thread, error))?;
         let deadline = first_chunk_due(model_id, asked, &flags);
         let inner = self.watch.stream(inner, thread.clone(), deadline);
-        Ok(crate::reply::reply_stream(
+        let pause = self.pause.clone();
+        let asking = thread.clone();
+        let reply = crate::reply::reply_stream(
             inner,
             crate::reply::ReplyContext {
                 thread,
@@ -582,7 +597,14 @@ impl ModelProvider for ClawPrompt {
                 flags,
                 retry: Some(retry),
             },
-        ))
+        );
+        Ok(Box::pin(reply.inspect(move |chunk| {
+            if let (Some(pause), Ok(StreamChunk::Final(FinalResponse { usage: Some(usage) }))) =
+                (&pause, chunk)
+            {
+                pause.note_reply(&asking, usage.input_tokens + usage.output_tokens);
+            }
+        })))
     }
 }
 

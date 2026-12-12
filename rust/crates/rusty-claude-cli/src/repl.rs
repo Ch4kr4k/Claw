@@ -52,6 +52,8 @@ pub(crate) fn run_repl(
     println!("{}", format_connected_line(&cli.model));
     if let Some(session) = resume {
         cli.resume_session(Some(session))?;
+    } else if let Some(hint) = sessions::recent_session_hint(&cli.session.id) {
+        println!("{hint}");
     }
     // Commands run without a terminal; ssh asks for key passphrases here.
     runtime::askpass::set_prompter(ask::ask_secret);

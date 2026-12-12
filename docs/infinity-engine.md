@@ -349,9 +349,12 @@ each. A single call goes through untouched.
   dropped.
 - Each turn builds a fresh engine, so child threads don't outlive the turn
   that spawned them.
-- Infinity compacts its in-memory copy of a long turn at 3/4 of the
-  window; that summary is not kept, so the next turn starts from claw's
-  session (compacted after the turn when it is full).
+- claw pauses a turn whose context reaches the auto-compaction threshold,
+  compacts the session and runs the turn on (`claw_engine::pause`,
+  `TurnOutcome::context_full`). Infinity's own compaction, at 3/4 of the
+  window the provider reports (200k assumed for `local/` models), only
+  changes its in-memory copy and is not kept.
+- Sub-agent turns do not pause for compaction yet.
 - `CLAW_OVERFLOW_TOOL_RESULT_CHARS` / `overflowToolResultChars` are unused
   (they sized the previous loop's overflow retries).
 

@@ -18,6 +18,16 @@ use runtime::ConversationMessage;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static CANCEL: AtomicBool = AtomicBool::new(false);
+/// A review is owed: one was cancelled by a new prompt, or a cut-off turn
+/// was recovered. It runs after the next turn, whatever that turn did.
+/// Cancelled reviews used to be dropped, so a session driven by quick
+/// follow-up prompts was never reviewed at all.
+static PENDING: AtomicBool = AtomicBool::new(false);
+/// Tool calls of a running turn since its last review, counted at the
+/// pauses where its context is compacted.
+static PAUSED_TOOL_CALLS: AtomicUsize = AtomicUsize::new(0);
+/// Tool calls a running turn makes before a compaction pause reviews it.
+const PAUSE_REVIEW_MIN_TOOL_CALLS: usize = 30;
 /// Turns since the last review; a review needs at least two between, so
 /// a long task is not reviewed after every step of the conversation.
 static TURNS_SINCE: AtomicUsize = AtomicUsize::new(usize::MAX / 2);
@@ -41,11 +51,42 @@ pub(crate) fn after_turn(conversation: &[ConversationMessage], turn: &[Conversat
         return;
     }
     let signals = TurnSignals::from_messages(turn, learning::take_skills_used());
-    let due =
-        learning::should_review(&signals) && (turns >= MIN_TURNS_BETWEEN || signals.correction);
-    if due {
-        start(conversation.to_vec(), signals, false);
+    let owed = PENDING.load(Ordering::SeqCst);
+    let due = owed
+        || (learning::should_review(&signals)
+            && (turns >= MIN_TURNS_BETWEEN || signals.correction));
+    if due && start(conversation.to_vec(), signals, false) {
+        PENDING.store(false, Ordering::SeqCst);
     }
+}
+
+/// At a pause of a running turn, before its context is compacted:
+/// `conversation` is the whole session, `run` the messages of the run that
+/// just paused. Reviews what the turn did so far once it has made enough
+/// tool calls: a long task otherwise reached a review only when its turn
+/// ended, and a turn of hours that was stopped never did, while each
+/// compaction summarized its details away.
+pub(crate) fn at_pause(conversation: &[ConversationMessage], run: &[ConversationMessage]) {
+    if !learning::learning_enabled() {
+        return;
+    }
+    // Skills used are taken only for a review that starts: after_turn
+    // reports them otherwise.
+    let mut signals = TurnSignals::from_messages(run, Vec::new());
+    let calls =
+        PAUSED_TOOL_CALLS.fetch_add(signals.tool_calls, Ordering::SeqCst) + signals.tool_calls;
+    if calls < PAUSE_REVIEW_MIN_TOOL_CALLS || RUNNING.load(Ordering::SeqCst) {
+        return;
+    }
+    signals.skills_used = learning::take_skills_used();
+    signals.tool_calls = calls;
+    signals.in_progress = true;
+    start(conversation.to_vec(), signals, false);
+}
+
+/// A review is owed after the next turn (see [`PENDING`]).
+pub(crate) fn mark_pending() {
+    PENDING.store(true, Ordering::SeqCst);
 }
 
 /// `/learn now`: reviews the conversation whatever the turn did.
@@ -76,6 +117,7 @@ fn start(conversation: Vec<ConversationMessage>, signals: TurnSignals, asked: bo
     }
     CANCEL.store(false, Ordering::SeqCst);
     TURNS_SINCE.store(0, Ordering::SeqCst);
+    PAUSED_TOOL_CALLS.store(0, Ordering::SeqCst);
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     std::thread::spawn(move || {
         let prompt = learning::review_prompt(&cwd, &signals);
@@ -105,7 +147,10 @@ fn start(conversation: Vec<ConversationMessage>, signals: TurnSignals, asked: bo
                 notice
             }
             Ok(None) => {
-                learning::record_review(&format!("({why}) cancelled: a new prompt came first"));
+                PENDING.store(true, Ordering::SeqCst);
+                learning::record_review(&format!(
+                    "({why}) cancelled: a new prompt came first; runs again after the next turn"
+                ));
                 None
             }
             Err(error) => {
@@ -172,6 +217,9 @@ fn signals_summary(signals: &TurnSignals) -> String {
     let mut parts = vec![format!("{} tool calls", signals.tool_calls)];
     if signals.correction {
         parts.push("correction".to_string());
+    }
+    if signals.in_progress {
+        parts.push("turn still running".to_string());
     }
     if signals.recovered {
         parts.push("recovered from a failure".to_string());

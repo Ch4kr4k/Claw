@@ -155,6 +155,7 @@ fn config_with_images(
         max_completions: None,
         guards: claw_engine::GuardConfig::default(),
         harness: None,
+        compact_at: None,
     };
     (config, requests)
 }
@@ -978,6 +979,142 @@ fn a_turn_that_fits_reports_no_overflow() {
     assert!(!outcome.context_overflow);
 }
 
+/// `chunks` from a model that counted `tokens` for the request and reply.
+fn counted(mut chunks: Vec<StreamChunk>, tokens: u64) -> Vec<StreamChunk> {
+    chunks.push(StreamChunk::Final(FinalResponse {
+        usage: Some(infinity_provider_protocol::Usage {
+            input_tokens: tokens - 10,
+            output_tokens: 10,
+            total_tokens: tokens,
+            cached_input_tokens: 0,
+        }),
+    }));
+    chunks
+}
+
+/// The outputs of the tool results in `messages`.
+fn outputs(messages: &[ConversationMessage]) -> Vec<String> {
+    messages
+        .iter()
+        .flat_map(|message| &message.blocks)
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult { output, .. } => Some(output.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_turn_pauses_between_steps_when_its_context_is_full() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let step = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    for n in 1..=9 {
+        std::fs::write(dir.path().join(format!("{n}.txt")), format!("page {n}\n")).unwrap();
+    }
+    let folder = dir.path().to_path_buf();
+    let counter = Arc::clone(&step);
+    let (mut config, requests) = config(PermissionMode::ReadOnly, move |_| {
+        let n = counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let path = folder.join(format!("{n}.txt")).display().to_string();
+        counted(call("read_file", json!({ "path": path })), n * 1_000)
+    });
+    config.compact_at = Some(3_000);
+    let outcome = Engine::new(config)
+        .run_turn_blocking(&[], "read on", TurnControl::default(), |_| {})
+        .expect("turn");
+    // Would go on for ever: stopped before the request after the third.
+    assert_eq!(requests.lock().unwrap().len(), 3);
+    let full = outcome.context_full.expect("paused");
+    assert!((3_000..3_200).contains(&full), "{full}");
+    assert_eq!(outcome.summary.last_context_tokens, full);
+    assert!(!outcome.interrupted && !outcome.context_overflow);
+    assert_eq!(outcome.failed, None);
+    // The last call ran and its result is kept, though no request sent it.
+    let outputs = outputs(&outcome.messages);
+    assert_eq!(outputs.len(), 3, "{outputs:?}");
+    assert!(outputs[2].contains("page 3"), "{outputs:?}");
+}
+
+#[test]
+fn a_pause_keeps_the_result_of_a_slow_tool() {
+    let (mut config, requests) = config(PermissionMode::DangerFullAccess, |_| {
+        counted(
+            call("bash", json!({ "command": "sleep 0.3; echo slow-done" })),
+            5_000,
+        )
+    });
+    config.compact_at = Some(4_000);
+    let outcome = Engine::new(config)
+        .run_turn_blocking(&[], "run it", TurnControl::default(), |_| {})
+        .expect("turn");
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert_eq!(outcome.summary.completions, 1, "the pause is no reply");
+    assert!(outcome.context_full.is_some());
+    let outputs = outputs(&outcome.messages);
+    assert!(
+        outputs.len() == 1 && outputs[0].contains("slow-done"),
+        "{outputs:?}"
+    );
+}
+
+#[test]
+fn a_large_new_result_counts_before_it_is_sent() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("big.txt");
+    std::fs::write(&path, "0123456789abcdef\n".repeat(1_000)).unwrap();
+    let path = path.display().to_string();
+    let (mut config, requests) = config(PermissionMode::ReadOnly, move |_| {
+        counted(call("read_file", json!({ "path": path })), 1_000)
+    });
+    config.compact_at = Some(4_000);
+    let outcome = Engine::new(config)
+        .run_turn_blocking(&[], "read it", TurnControl::default(), |_| {})
+        .expect("turn");
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert!(outcome.context_full.is_some());
+}
+
+#[test]
+fn a_turn_that_ends_with_a_full_context_is_not_run_on() {
+    let (mut config, requests) = config(PermissionMode::ReadOnly, |_| {
+        counted(text("All done."), 9_000)
+    });
+    config.compact_at = Some(4_000);
+    let outcome = Engine::new(config)
+        .run_turn_blocking(&[], "a question", TurnControl::default(), |_| {})
+        .expect("turn");
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert_eq!(outcome.context_full, None);
+    assert_eq!(outcome.summary.final_text, "All done.");
+    assert_eq!(outcome.summary.last_context_tokens, 9_000);
+}
+
+#[test]
+fn calls_that_keep_being_cut_off_end_the_turn() {
+    let run = run(PermissionMode::DangerFullAccess, "write it", |_| {
+        mark_cut_off();
+        claw_engine::reply::REPLY_FLAGS
+            .try_with(|flags| {
+                flags
+                    .malformed_calls
+                    .lock()
+                    .unwrap()
+                    .push("cut-call".to_string());
+            })
+            .unwrap();
+        vec![StreamChunk::ToolCall(ToolCall::new(
+            "cut-call",
+            "write_file",
+            json!({"path": "/tmp/claw-never-written.txt", "_raw": "{\"path"}),
+        ))]
+    });
+    assert!(finished_tools(&run.events).is_empty(), "nothing ran");
+    assert_eq!(
+        run.requests.len(),
+        1 + runtime::turn_guards::MAX_CUT_OFF_CONTINUATIONS
+    );
+}
+
 /// Every user text and tool result of the request, joined.
 fn all_user_text(request: &CompletionRequest) -> String {
     request
@@ -1060,4 +1197,36 @@ fn a_harness_steers_the_turn_at_all_four_stages() {
         !kept.contains("CTX-MARK") && !kept.contains("HINT-MARK"),
         "{kept}"
     );
+}
+
+#[test]
+fn checkpoint_sees_each_step_before_the_turn_ends() {
+    let (config, _) = config(PermissionMode::DangerFullAccess, |request| {
+        if last_input(request) == "count" {
+            call("bash", json!({ "command": "echo one" }))
+        } else {
+            text("counted")
+        }
+    });
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
+    let record = std::sync::Arc::clone(&seen);
+    let outcome = Engine::new(config)
+        .run_turn_blocking(
+            &[],
+            "count",
+            TurnControl {
+                checkpoint: Some(Box::new(move |messages| {
+                    record.lock().expect("seen").push(messages.len());
+                })),
+                ..TurnControl::default()
+            },
+            |_| {},
+        )
+        .expect("turn");
+    let seen = seen.lock().expect("seen");
+    // One checkpoint per model reply, each holding at least what the one
+    // before held; the last one is the whole turn.
+    assert!(seen.len() >= 2, "{seen:?}");
+    assert!(seen.windows(2).all(|pair| pair[0] <= pair[1]), "{seen:?}");
+    assert_eq!(*seen.last().unwrap(), outcome.messages.len(), "{seen:?}");
 }

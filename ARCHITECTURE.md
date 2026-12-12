@@ -425,8 +425,8 @@ is left of the window after the reply budget and a 1/16 margin (about 69%)
 unless `/autocompact` or `CLAUDE_CODE_AUTO_COMPACT_INPUT_TOKENS`
 set one. After a turn, `ConversationRuntime::auto_compact` compacts the
 session when the turn's last request (its input plus the reply) reached the
-threshold; within a turn, Infinity compacts its own copy at 3/4 of the
-window.
+threshold. Within a turn the same threshold is `EngineConfig::compact_at`:
+see "Compacting a running turn" below.
 
 A reply that stops at the token limit (`max_tokens` / `length`) is noted by
 `ClawModelProvider` in the reply's `ReplyFlags` (Infinity's final chunk has
@@ -459,8 +459,24 @@ engine notices that failure (`claw_engine::watch` records the overflow, and
 fails); the CLI compacts with `ConversationRuntime::compact_after_overflow`
 (as if the session filled the threshold, with a quarter of it assumed for
 the prompt and tools) and runs the turn once more. Overflow is mostly
-prevented rather than repaired: Infinity compacts its copy of a turn at 3/4 of the window, and
-`ConversationRuntime::auto_compact` compacts the session after a turn.
+prevented rather than repaired: `ConversationRuntime::auto_compact` compacts
+the session after a turn, and between the steps of a long one.
+
+**Compacting a running turn.** Before each request of the root thread,
+`claw_engine::pause::ContextPause` adds the size of the last request and reply
+to an estimate of the new tool results. At `EngineConfig::compact_at` tokens
+`ClawPrompt` answers with an empty reply instead of asking the model:
+Infinity keeps the results in the history, has nothing left to do, and the
+run ends with `TurnOutcome::context_full`. `LiveCli::run_on` then compacts
+the session and the turn runs on with `COMPACTED_CONTINUE_PROMPT` (the
+REPL, `-p` and the desktop app all go through it). A run's first request is
+never held back, and pausing is turned off for the rest of the turn when
+nothing could be compacted or when two runs in a row were full again within
+two replies. Infinity has a compaction of its own at 3/4 of the window, but
+it goes by `ModelEntry::context_window`, which is the 200k default for a
+`local/` model: it never ran for those, and a 64k window filled up until every
+reply was cut off. Sub-agents (`claw_engine::subagent`) do not pause yet.
+
 Auto-compaction sizes what it keeps: it estimates the prompt overhead
 (system prompt, tools) from the last request and keeps 4, 2 or 1 recent
 messages, cutting large kept tool results last, until the request lands
@@ -481,8 +497,14 @@ known).
 
 Compaction never splits an assistant tool-use message from its tool result.
 
+Text claw sent itself (`turn_guards::user_words`: `<system-reminder>` blocks,
+notes about cut-off replies) is left out of the summary's user requests,
+current work and timeline, and marked as an automatic note in the transcript a
+model summarizes. A "tool call was cut off" note used to be carried on as the
+user's latest request.
+
 Automatic compaction (`ConversationRuntime::auto_compact`) runs after each
-turn when the turn's last request (its input plus the reply) reached the
+turn, or pause in one, when the last request (its input plus the reply) reached the
 threshold: 100,000 tokens by default,
 `CLAUDE_CODE_AUTO_COMPACT_INPUT_TOKENS` to change it. If it summarizes away the
 turn's prompt, that prompt is appended verbatim to the summary message.

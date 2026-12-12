@@ -88,7 +88,25 @@ claw -C ../other-project           # run against another directory
 `claw --resume [latest|<session-id>]` reopens that session in the REPL (with
 slash commands after it, as in `claw --resume latest /status`, it runs them
 and exits instead). On `/exit`, claw prints the `claw --resume <id>` line for
-the session you just left.
+the session you just left. A new REPL in a folder with a session from the last
+three days names it under the banner (its first request and age, and whether
+it stopped mid-turn) with the `/resume` line that continues it: a task started
+over with "continue from the folder" loses what the earlier session knew.
+
+Each session file (`.claw/sessions/<workspace>/<id>.jsonl`) has two files
+next to it:
+
+- `<id>.jsonl.transcript`: every message the session ever had, oldest first.
+  Compaction rewrites the session file without the messages it summarized;
+  the transcript keeps them, for looking back at how a long task went. claw
+  never reads it.
+- `<id>.jsonl.inflight`: the running turn's steps so far, rewritten after each
+  model reply and removed when the turn's messages are saved. If claw is
+  killed or crashes mid-turn, the next turn (or `/resume`) adds those steps to
+  the session and says how many it recovered (a last reply whose tool calls
+  never ran is left out).
+
+Deleting a session deletes both.
 
 The REPL shows a banner and the connected model, then a `>` prompt under a
 dim rule. Replies stream in as rendered markdown; each tool call shows as one
@@ -871,7 +889,8 @@ local models:
 - A reply cut off at the output limit, or one that stops with nothing but
   thinking, is continued (3 times in a row at most, then the turn ends with
   "the model kept thinking without answering…"); a tool call cut off
-  mid-input is not run, and the model is asked to send less per call.
+  mid-input is not run, and the model is asked to send less per call (also
+  3 times in a row at most).
 - A reply stuck repeating itself is stopped and its text not sent back.
   Thinking or text that loops is stopped while it streams, once the loop
   reaches about 16k characters, rather than running to the output limit.
@@ -893,8 +912,9 @@ Limitations for now:
 
 - Child threads last for one turn: they finish (or are stopped) before the
   turn ends. While they run, the status line shows `N threads`.
-- Infinity's own summary of a long turn (made at 3/4 of the window) is not
-  kept; the session is compacted after the turn instead.
+- A long turn that fills the context is paused between two steps, the
+  session is compacted ("context full: compacted the conversation, going
+  on"), and the turn goes on with your request.
 
 Recovered as the classic loop did:
 
@@ -1402,12 +1422,23 @@ with ten or more tool calls, or where a learned skill was used and something
 failed. At most one review every two turns, unless you corrected it. Other
 turns cost nothing.
 
+A long turn is also reviewed while it runs: when it pauses to compact its
+context and has made 30 or more tool calls since its last review, what it
+did so far is reviewed before the details are summarized away (the review is
+told the turn is unfinished, and unfinished or unchecked work is not saved).
+A review cancelled by your next prompt is not dropped: it runs again after
+that turn. So does one for a turn that was cut off (claw killed mid-turn)
+and recovered.
+
 The review is the conversation plus one instruction. It goes to
 `auxiliaryModel` when set, else to the main model with the turn's own
 request, so a local server reuses the prompt it already processed. Sending a
 new prompt cancels a review still running, so a one-slot local server is
 never busy with it when you need it. The model answers with a list of
-changes and claw applies them itself after checking each one: a skill you
+changes and claw applies them itself after checking each one. Only what the
+conversation verified is saved: a finding confirmed by the real program's
+output, a passing test, a command's result or you, not the model's own
+reasoning or a script that only agrees with itself. A skill you
 wrote is never changed, text that looks like prompt injection, a backdoor or
 a hardcoded secret is refused, and the instruction holds it to a high bar
 (would it still help a month from now; is it already saved; did you say it,
@@ -1465,6 +1496,7 @@ file works as a template.
 | `fastModel` | model (null) | Model for fast mode (`/fast`) |
 | `subagentModel` | model (null = main model) | Model for sub-agents |
 | `auxiliaryModel` | model (null = main model) | Side tasks: summaries, `/btw`, `/recap`, learning |
+| `localCompactionSummary` | bool (true) | A local main model writes its own compaction summaries |
 | `aliases` | `{name: model}` | Short names for `/model`, `/fallback`, `--model` |
 | `providerFallbacks` | `{primary, fallbacks: [model]}` | Model to switch to on failures; `/fallback` sets it |
 | `provider` | `{kind, apiKey, baseUrl, model}` (null) | Provider saved by `/login` |
@@ -1590,8 +1622,14 @@ learn across sessions:
   provider, so pick one you are happy to send screenshots to.
 - **`auxiliaryModel`**: the model for side tasks (compaction summaries,
   `/btw`, `/recap`, learning), so they do not spend the main model's quota and
-  keep working while it is limited. Unset, the main model does them (a local
-  main model keeps the summary built from the messages, which costs nothing).
+  keep working while it is limited. Unset, the main model does them, a local
+  one included.
+- **`localCompactionSummary`** (default `true`): a local main model writes its
+  own compaction summary (Objective, Requirements, Findings, Work state, …),
+  with the transcript cut to fit its window. `false` keeps the summary built
+  from the messages instead: it costs no generation, but it keeps commands
+  and short notes rather than what the model worked out, so on long tasks the
+  model re-derives facts after each compaction, sometimes wrongly.
 - **`learningLoop`**: reviews turns that taught something and saves skills
   and memories; see [Learning loop](#learning-loop). With `auxiliaryModel`
   set, reviews go there instead of to the main model.
@@ -1616,15 +1654,15 @@ The server dropped the connection mid-reply: it crashed, ran out of memory, or
 a proxy timed out. Check the server's logs, then `/retry`.
 
 **A request doesn't fit the model's context window**
-`claw` keeps the conversation under the window as it goes: the engine
-compacts its copy of a long turn at 3/4 of the window, and after a turn that
-filled the context past the auto-compaction threshold the session is
-compacted (`/autocompact` sets the threshold). If one tool result is what
+`claw` keeps the conversation under the window as it goes: when the context
+reaches the auto-compaction threshold, after a turn or between two steps of a
+long one, the session is compacted and the work goes on (`/autocompact` sets
+the threshold). If one tool result is what
 overflowed, it is replaced with a note that it was too large and the request
 is sent again. If the conversation itself no longer fits (for example a
 large session resumed on a model with a smaller window), claw compacts the
 session harder than auto-compaction does ("context full: compacted the
-conversation, trying again") and runs the turn once more: your prompt again
+conversation, going on") and runs the turn once more: your prompt again
 when it never reached the model, else a note to carry on. If that fails
 too, run `/compact` (or `/clear`), then send it again. With small
 windows (e.g. llama.cpp's default `--ctx-size`), reading a whole large file

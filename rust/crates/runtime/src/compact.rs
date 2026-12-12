@@ -1,4 +1,5 @@
 use crate::session::{ContentBlock, ConversationMessage, MessageRole, Session};
+use crate::turn_guards::user_words;
 
 const COMPACT_CONTINUATION_PREAMBLE: &str =
     "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n";
@@ -127,6 +128,12 @@ Decisions already made and why.
 ### In progress
 ### Blocked
 
+## Findings
+Facts the agent worked out and would otherwise have to work out again: what code, data or output \
+means, identities it recognized, values it measured or verified, hypotheses it ruled out and why. \
+One terse line each, exact (`(a+b)-2*(a&b)` is `a^b`, not `a+b`; the loop runs 24 rounds). Mark \
+what was verified and how. When a later finding corrects an earlier one, keep only the corrected one.
+
 ## Files
 Files read, created or changed, and what about each matters; the exact code of the most recent \
 changes when the next step depends on it.
@@ -220,6 +227,12 @@ pub fn summary_transcript(previous: Option<&str>, messages: &[ConversationMessag
         };
         for block in &message.blocks {
             let line = match block {
+                // Marked as claw's, or the summary lists it as a request.
+                ContentBlock::Text { text }
+                    if message.role == MessageRole::User && user_words(text).is_none() =>
+                {
+                    format!("Automatic note (not from the user): {text}")
+                }
                 ContentBlock::Text { text } => format!("{role}: {text}"),
                 ContentBlock::Thinking { .. } | ContentBlock::Image { .. } => continue,
                 ContentBlock::ToolUse { name, input, .. } => {
@@ -242,6 +255,17 @@ pub fn summary_transcript(previous: Option<&str>, messages: &[ConversationMessag
     for line in collapse_repeated_cycles(lines, repeated_note) {
         out.push_str(&line);
         out.push_str("\n\n");
+    }
+    if previous.is_some() {
+        // opencode's update rule: without it a small model rewrote the
+        // summary from the newest messages alone and dropped what earlier
+        // ones had established.
+        out.push_str(
+            "Write one updated summary that replaces the earlier one. Keep everything in the earlier \
+             summary (above all its Requirements and Findings) unless the newer messages contradict, \
+             supersede or finish it; add what the newer messages established; move finished work \
+             out of In progress. ",
+        );
     }
     out.push_str("Write the summary now.");
     out
@@ -490,9 +514,18 @@ fn summarize_messages(messages: &[ConversationMessage]) -> String {
         lines.extend(pending_work.into_iter().map(|item| format!("  - {item}")));
     }
 
+    // What the assistant concluded: without it only the commands survived,
+    // and a model resuming from the summary re-derived (and got wrong) facts
+    // it had already established.
+    let notes = collect_assistant_notes(messages);
+    if !notes.is_empty() {
+        lines.push(format!("- {ASSISTANT_NOTES_HEADER}"));
+        lines.extend(notes.into_iter().map(|note| format!("  - {note}")));
+    }
+
     let key_files = collect_key_files(messages);
     if !key_files.is_empty() {
-        lines.push(format!("- Key files referenced: {}.", key_files.join(", ")));
+        lines.push(format!("- {KEY_FILES_PREFIX} {}.", key_files.join(", ")));
     }
 
     if let Some(current_work) = infer_current_work(messages) {
@@ -502,6 +535,14 @@ fn summarize_messages(messages: &[ConversationMessage]) -> String {
     lines.push("- Key timeline:".to_string());
     let mut timeline = Vec::with_capacity(messages.len());
     for message in messages {
+        // A note claw sent by itself says nothing about the work.
+        if message.role == MessageRole::User
+            && message.blocks.iter().all(
+                |block| matches!(block, ContentBlock::Text { text } if user_words(text).is_none()),
+            )
+        {
+            continue;
+        }
         let role = match message.role {
             MessageRole::System => "system",
             MessageRole::User => "user",
@@ -511,7 +552,12 @@ fn summarize_messages(messages: &[ConversationMessage]) -> String {
         let content = message
             .blocks
             .iter()
-            .map(summarize_block)
+            .map(|block| match block {
+                ContentBlock::Text { text } if message.role == MessageRole::User => {
+                    truncate_summary(user_words(text).unwrap_or(text), 160)
+                }
+                _ => summarize_block(block),
+            })
             .collect::<Vec<_>>()
             .join(" | ");
         timeline.push(format!("  - {role}: {content}"));
@@ -548,25 +594,14 @@ fn merge_compact_summaries(existing_summary: Option<&str>, new_summary: &str) ->
         );
     }
 
-    // Earlier highlights (user requests, key files, pending work), each
-    // once. Per-chunk bookkeeping (scope, tools, current work) is dropped:
-    // carried forward it piled up with every compaction until the summary
-    // alone filled a small window, and was nested one level deeper each time.
-    let mut highlights = Vec::<String>::new();
-    for line in extract_summary_highlights(existing_summary)
-        .into_iter()
-        .chain(extract_summary_highlights(&new_formatted_summary))
-    {
-        let Some(line) = normalize_highlight(&line) else {
-            continue;
-        };
-        if let Some(position) = highlights.iter().position(|kept| *kept == line) {
-            highlights.remove(position);
-        }
-        highlights.push(line);
-    }
-    let skip = highlights.len().saturating_sub(MAX_CARRIED_HIGHLIGHTS);
-    lines.extend(highlights.into_iter().skip(skip));
+    // Earlier highlights (user requests, pending work, the assistant's
+    // notes, key files), merged section by section. Per-chunk bookkeeping
+    // (scope, tools, current work) is dropped: carried forward it piled up
+    // with every compaction until the summary alone filled a small window.
+    let mut sections = CarriedSections::default();
+    sections.add(existing_summary);
+    sections.add(&new_formatted_summary);
+    lines.extend(sections.render());
     if let Some(current_work) = extract_summary_highlights(&new_formatted_summary)
         .iter()
         .find_map(|line| {
@@ -586,36 +621,111 @@ fn merge_compact_summaries(existing_summary: Option<&str>, new_summary: &str) ->
     lines.join("\n")
 }
 
-/// The most earlier highlight lines a merged summary carries.
-const MAX_CARRIED_HIGHLIGHTS: usize = 24;
+/// The sections a summary built from the messages carries from one
+/// compaction to the next, each with the most items it keeps (the newest).
+const CARRIED_SECTIONS: [(&str, usize); 3] = [
+    ("Recent user requests:", 6),
+    ("Pending work:", 4),
+    (ASSISTANT_NOTES_HEADER, 12),
+];
+const ASSISTANT_NOTES_HEADER: &str = "Assistant notes:";
+const KEY_FILES_PREFIX: &str = "Key files referenced:";
+/// The most files a summary names, the most recently mentioned.
+const MAX_KEY_FILES: usize = 12;
+/// Top-level entries that are not carried; they end the section before them.
+const UNCARRIED_ENTRIES: [&str; 6] = [
+    "Scope:",
+    "Tools mentioned:",
+    "Current work:",
+    "Newly compacted context:",
+    "Key timeline:",
+    "Work done so far:",
+];
 
-/// A highlight line with however many list markers earlier merges stacked
-/// in front of it reduced to one level; `None` for per-chunk bookkeeping.
-fn normalize_highlight(line: &str) -> Option<String> {
-    let core = line.trim_start_matches(['-', ' ']).trim_end();
-    if core.is_empty()
-        || [
-            "Scope:",
-            "Tools mentioned:",
-            "Current work:",
-            "Newly compacted context:",
-            "Key timeline:",
-        ]
-        .iter()
-        .any(|noise| core.starts_with(noise))
-    {
-        return None;
+/// The carried sections of several summaries, merged per section.
+///
+/// The highlights used to be merged as one flat list in which a repeated
+/// line moved to the end. Every repeated section header moved away from its
+/// items, so a user's request landed under "Work done so far", the
+/// assistant's notes under "Recent user requests", and "Pending work"
+/// stood empty: the agent resumed from a summary that misattributed its own
+/// findings.
+#[derive(Default)]
+struct CarriedSections {
+    items: [Vec<String>; CARRIED_SECTIONS.len()],
+    files: Vec<String>,
+}
+
+impl CarriedSections {
+    fn add(&mut self, summary: &str) {
+        let mut section = None;
+        for line in extract_summary_highlights(summary) {
+            // However many list markers earlier merges stacked in front.
+            let core = line.trim_start_matches(['-', ' ']).trim_end();
+            if core.is_empty() {
+                continue;
+            }
+            if let Some(index) = CARRIED_SECTIONS
+                .iter()
+                .position(|(header, _)| core == *header)
+            {
+                section = Some(index);
+            } else if let Some(files) = core.strip_prefix(KEY_FILES_PREFIX) {
+                section = None;
+                for file in files.trim().trim_end_matches('.').split(", ") {
+                    let file = file.trim_matches(['[', ']', ' ']);
+                    if !file.is_empty() {
+                        push_latest(&mut self.files, file.to_string());
+                    }
+                }
+            } else if UNCARRIED_ENTRIES
+                .iter()
+                .any(|entry| core.starts_with(entry))
+            {
+                section = None;
+            } else if let Some(index) = section {
+                // Older summaries also hold an item's continuation lines at
+                // top level; they stay with the section they follow.
+                push_latest(&mut self.items[index], collapse_whitespace(core));
+            }
+        }
     }
-    // Section headers ("Recent user requests:") and one-line entries
-    // ("Key files referenced: …") are top level; the rest are their items.
-    let top_level = core.ends_with(':')
-        || core.starts_with("Key files referenced:")
-        || core.starts_with("Pending work:");
-    Some(if top_level {
-        format!("- {core}")
-    } else {
-        format!("  - {core}")
-    })
+
+    fn render(self) -> Vec<String> {
+        let mut lines = Vec::new();
+        for ((header, limit), items) in CARRIED_SECTIONS.iter().zip(self.items) {
+            if items.is_empty() {
+                continue;
+            }
+            lines.push(format!("- {header}"));
+            let skip = items.len().saturating_sub(*limit);
+            lines.extend(
+                items
+                    .into_iter()
+                    .skip(skip)
+                    .map(|item| format!("  - {item}")),
+            );
+        }
+        if !self.files.is_empty() {
+            let skip = self.files.len().saturating_sub(MAX_KEY_FILES);
+            lines.push(format!(
+                "- {KEY_FILES_PREFIX} {}.",
+                self.files[skip..].join(", ")
+            ));
+        }
+        lines
+    }
+}
+
+/// Appends `item`, first removing an earlier copy, so the list stays in
+/// order of the latest mention.
+fn push_latest(list: &mut Vec<String>, item: String) {
+    list.retain(|kept| *kept != item);
+    list.push(item);
+}
+
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Rough token cost of one attached image.
@@ -651,7 +761,7 @@ fn collect_recent_role_summaries(
         .iter()
         .filter(|message| message.role == role)
         .rev()
-        .filter_map(|message| first_text_block(message))
+        .filter_map(first_words)
         .take(limit)
         .map(|text| truncate_summary(text, 160))
         .collect::<Vec<_>>()
@@ -664,7 +774,7 @@ fn infer_pending_work(messages: &[ConversationMessage]) -> Vec<String> {
     messages
         .iter()
         .rev()
-        .filter_map(first_text_block)
+        .filter_map(first_words)
         .filter(|text| {
             let lowered = text.to_ascii_lowercase();
             lowered.contains("todo")
@@ -693,19 +803,57 @@ fn collect_key_files(messages: &[ConversationMessage]) -> Vec<String> {
             ContentBlock::Image { source, .. } => source.as_str(),
         })
         .flat_map(extract_file_candidates)
+        .fold(Vec::new(), |mut files, file| {
+            push_latest(&mut files, file);
+            files
+        });
+    // The most recently mentioned: sorted by name and cut at 8, the files
+    // being worked on (solve.py, check.py) were dropped for older ones.
+    let skip = files.len().saturating_sub(MAX_KEY_FILES);
+    files.drain(..skip);
+    files
+}
+
+/// The longest an assistant note is kept, and how many are kept.
+const ASSISTANT_NOTE_CHARS: usize = 400;
+const MAX_ASSISTANT_NOTES: usize = 6;
+
+/// The assistant's latest texts (its findings and plans), newest last.
+fn collect_assistant_notes(messages: &[ConversationMessage]) -> Vec<String> {
+    let mut notes = messages
+        .iter()
+        .rev()
+        .filter(|message| message.role == MessageRole::Assistant)
+        .filter_map(first_text_block)
+        .map(|text| truncate_summary(text, ASSISTANT_NOTE_CHARS))
+        .filter(|note| !note.is_empty())
+        .take(MAX_ASSISTANT_NOTES)
         .collect::<Vec<_>>();
-    files.sort();
-    files.dedup();
-    files.into_iter().take(8).collect()
+    notes.reverse();
+    notes
 }
 
 fn infer_current_work(messages: &[ConversationMessage]) -> Option<String> {
     messages
         .iter()
         .rev()
-        .filter_map(first_text_block)
+        .filter_map(first_words)
         .find(|text| !text.trim().is_empty())
         .map(|text| truncate_summary(text, 200))
+}
+
+/// [`first_text_block`] for a summary of the work: of a user message, only
+/// what the user wrote. claw's own notes ("this tool call was cut off") were
+/// listed as the latest request and the current work, and the model went on
+/// from those.
+fn first_words(message: &ConversationMessage) -> Option<&str> {
+    if message.role != MessageRole::User {
+        return first_text_block(message);
+    }
+    message.blocks.iter().find_map(|block| match block {
+        ContentBlock::Text { text } => user_words(text),
+        _ => None,
+    })
 }
 
 fn first_text_block(message: &ConversationMessage) -> Option<&str> {
@@ -724,9 +872,13 @@ fn has_interesting_extension(candidate: &str) -> bool {
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
-            ["rs", "ts", "tsx", "js", "json", "md"]
-                .iter()
-                .any(|expected| extension.eq_ignore_ascii_case(expected))
+            [
+                "rs", "ts", "tsx", "js", "jsx", "json", "md", "py", "c", "h", "cc", "cpp", "hpp",
+                "go", "java", "kt", "rb", "lua", "sh", "toml", "yaml", "yml", "txt", "gdb", "s",
+                "asm", "html", "css", "sql", "cfg", "ini", "conf",
+            ]
+            .iter()
+            .any(|expected| extension.eq_ignore_ascii_case(expected))
         })
 }
 
@@ -735,7 +887,11 @@ fn extract_file_candidates(content: &str) -> Vec<String> {
         .split_whitespace()
         .filter_map(|token| {
             let candidate = token.trim_matches(|char: char| {
-                matches!(char, ',' | '.' | ':' | ';' | ')' | '(' | '"' | '\'' | '`')
+                // Brackets too: read_file heads its output `[/path: lines …]`.
+                matches!(
+                    char,
+                    ',' | '.' | ':' | ';' | ')' | '(' | '[' | ']' | '"' | '\'' | '`'
+                )
             });
             if candidate.contains('/') && has_interesting_extension(candidate) {
                 Some(candidate.to_string())
@@ -746,9 +902,13 @@ fn extract_file_candidates(content: &str) -> Vec<String> {
         .collect()
 }
 
+/// `content` on one line, cut to `max_chars`. Its line breaks are collapsed:
+/// kept, a note's own list items read as entries of the summary when the
+/// next compaction parsed it.
 fn truncate_summary(content: &str, max_chars: usize) -> String {
+    let content = collapse_whitespace(content);
     if content.chars().count() <= max_chars {
-        return content.to_string();
+        return content;
     }
     let mut truncated = content.chars().take(max_chars).collect::<String>();
     truncated.push('…');
@@ -968,8 +1128,9 @@ fn extract_summary_timeline(summary: &str) -> Vec<String> {
 mod tests {
     use super::{
         collapse_repeated_cycles, collect_key_files, compact_session, format_compact_summary,
-        get_compact_continuation_message, infer_pending_work, should_compact, summarize_messages,
-        summary_transcript, CompactionConfig,
+        get_compact_continuation_message, infer_pending_work, merge_compact_summaries,
+        should_compact, summarize_messages, summary_transcript, CompactionConfig,
+        SUMMARY_SYSTEM_PROMPT,
     };
     use crate::session::{ContentBlock, ConversationMessage, MessageRole, Session};
 
@@ -1370,5 +1531,111 @@ mod tests {
         };
         assert_eq!(output, "short");
         assert_eq!(session.messages[0].blocks.len(), 1);
+    }
+
+    #[test]
+    fn claw_notes_are_not_summarized_as_requests_or_work() {
+        use crate::turn_guards::{COMPACTED_CONTINUE_PROMPT, CUT_OFF_TOOL_CALL_RESULT};
+        let unmarked = "This tool call was cut off: the reply reached the output-token limit \
+                        before the tool input was complete, so it was not run.";
+        let messages = vec![
+            ConversationMessage::user_text(
+                "<system-reminder>Current time: 2026-12-11 20:14 (Fri).</system-reminder>\n\n\
+                 solve the puzzle in tangled",
+            ),
+            ConversationMessage::assistant(vec![ContentBlock::Text {
+                text: "The 17 states are saved; translating them is next.".to_string(),
+            }]),
+            ConversationMessage::user_text(CUT_OFF_TOOL_CALL_RESULT),
+            ConversationMessage::user_text(unmarked),
+            ConversationMessage::user_text(COMPACTED_CONTINUE_PROMPT),
+        ];
+        let summary = summarize_messages(&messages);
+        assert!(!summary.contains("cut off"), "{summary}");
+        assert!(!summary.contains("system-reminder"), "{summary}");
+        assert!(
+            summary.contains("- Recent user requests:\n  - solve the puzzle in tangled\n"),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("- Current work: The 17 states are saved"),
+            "{summary}"
+        );
+        // The summarizing model is told which texts are not the user's.
+        let transcript = super::summary_transcript(None, &messages);
+        assert_eq!(
+            transcript
+                .matches("Automatic note (not from the user):")
+                .count(),
+            3
+        );
+        assert_eq!(transcript.matches("User: ").count(), 1, "{transcript}");
+    }
+
+    #[test]
+    fn merged_sections_keep_their_items_and_the_assistant_notes() {
+        // Shaped like a summary a CTF session resumed from: the headers had
+        // drifted away from their items and a note's list leaked into lines.
+        let existing = "<summary>\nConversation summary:\n- Work done so far:\n  - bash objdump -d tangled: [exit code 0]\n- Recent user requests:\n  - solve the puzzle in tangled\n- Pending work:\n- All five blocks are now decoded. The full algorithm is clear:\n  - `fcb357f`: length gate\n- Assistant notes:\n  - 74e1e851: (a+b)-2*(a&b) is a^b, so ok |= w ^ v ^ t\n- Key files referenced: [/w/NOTES.md, /w/check.py.\n- Current work: stale\n</summary>";
+        let messages = vec![
+            ConversationMessage::user_text("solve the puzzle in tangled"),
+            ConversationMessage::assistant(vec![ContentBlock::Text {
+                text: "Next: write solve.py.\n- step one\n- step two".to_string(),
+            }]),
+            ConversationMessage::tool_result(
+                "1",
+                "read_file",
+                "[/w/solve.py: lines 1-9 of 9]",
+                false,
+            ),
+        ];
+        let merged = merge_compact_summaries(Some(existing), &summarize_messages(&messages));
+
+        assert_eq!(
+            merged.matches("- Recent user requests:").count(),
+            1,
+            "{merged}"
+        );
+        let carried = &merged[..merged.find("- Key timeline:").unwrap()];
+        assert_eq!(
+            carried.matches("solve the puzzle in tangled").count(),
+            1,
+            "{merged}"
+        );
+        let requests = merged.find("- Recent user requests:").unwrap();
+        let pending = merged.find("- Pending work:").unwrap();
+        let notes = merged.find("- Assistant notes:").unwrap();
+        assert!(requests < pending && pending < notes, "{merged}");
+        // The earlier finding survives; the newer note is on one line.
+        assert!(
+            merged.contains("  - 74e1e851: (a+b)-2*(a&b) is a^b"),
+            "{merged}"
+        );
+        assert!(
+            merged.contains("  - Next: write solve.py. - step one - step two"),
+            "{merged}"
+        );
+        assert!(
+            merged.contains("  - All five blocks are now decoded."),
+            "{merged}"
+        );
+        // Nothing but tool calls under "Work done so far".
+        let work = merged.find("- Work done so far:").unwrap();
+        assert!(!merged[work..requests].contains("puzzle"), "{merged}");
+        assert!(
+            merged.contains("- Key files referenced: /w/NOTES.md, /w/check.py, /w/solve.py."),
+            "{merged}"
+        );
+        assert!(!merged.contains("stale"), "{merged}");
+    }
+
+    #[test]
+    fn transcript_for_a_second_summary_asks_to_keep_earlier_findings() {
+        let messages = vec![ConversationMessage::user_text("go on")];
+        let first = summary_transcript(None, &messages);
+        assert!(!first.contains("updated summary"));
+        let update = summary_transcript(Some("## Findings\n- x is xor"), &messages);
+        assert!(update.contains("Write one updated summary"), "{update}");
+        assert!(SUMMARY_SYSTEM_PROMPT.contains("## Findings"));
     }
 }

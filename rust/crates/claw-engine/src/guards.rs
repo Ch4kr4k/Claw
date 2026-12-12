@@ -208,7 +208,14 @@ impl TurnGuards {
         let verify_on_stop = self.config.verify_on_stop;
         self.with_thread(thread, |guards| {
             if report.dropped_cut_off_call && report.tool_calls == 0 {
-                guards.followups.push(CUT_OFF_TOOL_CALL_RESULT.to_string());
+                // A context with no room left cuts off every try, so these
+                // count too: they used to go on until the window was full.
+                if guards.cut_offs < MAX_CUT_OFF_CONTINUATIONS {
+                    guards.cut_offs += 1;
+                    guards.followups.push(CUT_OFF_TOOL_CALL_RESULT.to_string());
+                } else {
+                    eprintln!("\n{}", give_up_notice(report));
+                }
                 return;
             }
             if report.tool_calls > 0 {
@@ -317,6 +324,32 @@ mod tests {
         );
         guards.after_reply("root", &cut);
         assert_eq!(guards.take_followups("root").len(), 1);
+    }
+
+    #[test]
+    fn a_cut_off_call_is_asked_for_again_a_few_times_in_a_row() {
+        let guards = TurnGuards::default();
+        let cut = ReplyReport {
+            cut_off: true,
+            dropped_cut_off_call: true,
+            ..ReplyReport::default()
+        };
+        for _ in 0..MAX_CUT_OFF_CONTINUATIONS {
+            guards.after_reply("t", &cut);
+            assert_eq!(guards.take_followups("t"), [CUT_OFF_TOOL_CALL_RESULT]);
+        }
+        guards.after_reply("t", &cut);
+        assert!(guards.take_followups("t").is_empty());
+        // A call that ran resets the count.
+        guards.after_reply(
+            "t",
+            &ReplyReport {
+                tool_calls: 1,
+                ..ReplyReport::default()
+            },
+        );
+        guards.after_reply("t", &cut);
+        assert_eq!(guards.take_followups("t").len(), 1);
     }
 
     #[test]

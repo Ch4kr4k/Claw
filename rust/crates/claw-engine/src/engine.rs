@@ -96,6 +96,10 @@ pub struct EngineConfig {
     /// Harness hooks (see [`crate::harness`]); the constructors take the
     /// one `CLAW_HARNESS_DIR` or the `harnessDir` setting names.
     pub harness: Option<Arc<crate::harness::Harness>>,
+    /// Stop the turn between two steps once the root's context holds this
+    /// many tokens, for the caller to compact the session and run the turn
+    /// on (see [`TurnOutcome::context_full`]). `None` never does.
+    pub compact_at: Option<u64>,
 }
 
 impl EngineConfig {
@@ -126,6 +130,7 @@ impl EngineConfig {
             max_completions: None,
             guards: GuardConfig::default(),
             harness: crate::harness::Harness::configured(),
+            compact_at: None,
         })
     }
 
@@ -157,6 +162,7 @@ impl EngineConfig {
             max_completions: None,
             guards: GuardConfig::default(),
             harness: crate::harness::Harness::configured(),
+            compact_at: None,
         }
     }
 }
@@ -194,6 +200,11 @@ pub struct TurnControl {
     /// the id is in the system prompt, so a new one each turn would change
     /// the prompt and cost a local server its prompt cache. `None` makes one.
     pub thread_id: Option<String>,
+    /// Called after each of the root thread's model replies with the
+    /// messages the turn has added so far (as [`TurnOutcome::messages`]
+    /// would hold them), so the caller can keep them safe while the turn
+    /// runs: otherwise a long turn that is killed loses every step.
+    pub checkpoint: Option<Box<dyn FnMut(Vec<ConversationMessage>)>>,
 }
 
 /// What one turn did.
@@ -212,6 +223,10 @@ pub struct TurnOutcome {
     /// and the turn failed for it (Infinity drops the input it could not
     /// send). The caller can compact the session and run the turn again.
     pub context_overflow: bool,
+    /// The turn was stopped between two steps because the context reached
+    /// [`EngineConfig::compact_at`]; its size in tokens. Nothing is lost:
+    /// the caller compacts the session and runs the turn on.
+    pub context_full: Option<u64>,
     /// Why the root thread's last request failed, when the turn ended on it.
     pub failed: Option<String>,
 }
@@ -345,6 +360,15 @@ impl Engine {
         let host = Arc::new(host);
         let tools = ClawTool::all(&host, self.config.allowed_tools.as_ref());
         let completions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        // The root's id is needed before the thread exists.
+        let root_name = control
+            .thread_id
+            .take()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let pause = self
+            .config
+            .compact_at
+            .map(|limit| Arc::new(crate::pause::ContextPause::new(root_name.clone(), limit)));
         let model = StaticModel::new(
             Arc::new(ClawPrompt {
                 inner: self.config.provider,
@@ -357,6 +381,7 @@ impl Engine {
                 rewrites: Arc::clone(&rewrites),
                 watch: watch.clone(),
                 harness: self.config.harness.clone(),
+                pause: pause.clone(),
             }),
             &self.config.model,
         )
@@ -375,25 +400,16 @@ impl Engine {
                 .with_tokio_sleep_tools()
                 .start();
 
-        let root = match control.thread_id.take() {
-            Some(id) => {
-                let id = ThreadId::from(id);
-                store
-                    .ensure_root_thread(&id)
-                    .await
-                    .map_err(|error| EngineError::Store(error.to_string()))?;
-                system
-                    .thread_handle(&id)
-                    .await
-                    .map_err(|error| EngineError::Store(error.to_string()))?
-                    .ok_or_else(|| {
-                        EngineError::Store(format!("thread {} not found", id.as_str()))
-                    })?
-            }
-            None => system.thread_builder().launch().await,
-        };
-        let root_id = root.thread_id().to_owned();
-        let root_name = root_id.as_str().to_string();
+        let root_id = ThreadId::from(root_name.clone());
+        store
+            .ensure_root_thread(&root_id)
+            .await
+            .map_err(|error| EngineError::Store(error.to_string()))?;
+        let root = system
+            .thread_handle(&root_id)
+            .await
+            .map_err(|error| EngineError::Store(error.to_string()))?
+            .ok_or_else(|| EngineError::Store(format!("thread {root_name} not found")))?;
         guards.begin(&root_name, history);
         // The conversation so far, before the thread's first slice loads it.
         let mut blocks = std::mem::take(&mut control.attachments);
@@ -474,6 +490,24 @@ impl Engine {
                     context_overflow |= failed_on_overflow(&event, &watch);
                     note_failure(&event, &mut failed);
                     on_event(&event);
+                    if let (
+                        Some(checkpoint),
+                        EngineEvent::Agent {
+                            root: true,
+                            event: AgentEvent::CompletionFinished { .. },
+                            ..
+                        },
+                    ) = (control.checkpoint.as_mut(), &event)
+                    {
+                        // Best effort: a store that cannot be read now is
+                        // read again at the end of the turn.
+                        if let Ok(entries) = store.load_history_up_to(&root_id, None, None).await {
+                            let mut messages =
+                                history::from_infinity(entries.get(seeded..).unwrap_or_default());
+                            crate::reply::rewrite_messages(&mut messages, &rewrites);
+                            checkpoint(messages);
+                        }
+                    }
                     // What the guards want a thread sent once its reply is
                     // done: a continuation of a cut-off reply, a reminder.
                     if let EngineEvent::Agent {
@@ -546,6 +580,15 @@ impl Engine {
             .load_history_up_to(&root_id, None, None)
             .await
             .map_err(|error| EngineError::Store(error.to_string()))?;
+        // A turn that ended for another reason is not run on.
+        let context_full = pause
+            .and_then(|pause| pause.paused_at())
+            .filter(|_| !interrupted && stopped_looping.is_none());
+        if let Some(tokens) = context_full {
+            summary.last_context_tokens = tokens;
+            // The pause ends a slice without a model call.
+            summary.completions = requested;
+        }
         let added = entries.get(seeded..).unwrap_or_default();
         let mut messages = history::from_infinity(added);
         crate::reply::rewrite_messages(&mut messages, &rewrites);
@@ -573,6 +616,7 @@ impl Engine {
             interrupted,
             stopped_looping,
             context_overflow,
+            context_full,
             failed: failed.filter(|_| !interrupted),
         })
     }

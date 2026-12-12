@@ -52,6 +52,56 @@ pub(crate) fn resolve_managed_session_path(
         .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)
 }
 
+/// How long ago `modified_ms` was, in words.
+fn age_in_words(modified_ms: u128) -> String {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis());
+    let age_secs = u64::try_from(now_ms.saturating_sub(modified_ms) / 1000).unwrap_or(u64::MAX);
+    match age_secs {
+        s if s < 3_600 => format!("{} min ago", s / 60),
+        s if s < 86_400 => format!("{} h ago", s / 3_600),
+        s => format!("{} days ago", s / 86_400),
+    }
+}
+
+/// Sessions this recent are offered when claw starts in their folder.
+const RESUME_HINT_MAX_AGE_MS: u128 = 3 * 24 * 3_600 * 1_000;
+
+/// A line pointing at this folder's latest earlier session when a new one
+/// starts: a task restarted with "continue, check the folder" began from
+/// nothing and re-derived (and got wrong) what the earlier session had
+/// established. `None` when there is no recent one.
+pub(crate) fn recent_session_hint(current_id: &str) -> Option<String> {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis());
+    let latest = list_managed_sessions()
+        .ok()?
+        .into_iter()
+        .filter(|session| session.id != current_id && session.message_count > 0)
+        .filter(|session| {
+            now_ms.saturating_sub(session.modified_epoch_millis) < RESUME_HINT_MAX_AGE_MS
+        })
+        .max_by_key(|session| session.modified_epoch_millis)?;
+    let request = session_first_request(&latest.path).unwrap_or_else(|| latest.id.clone());
+    let request = if request.chars().count() > 70 {
+        format!("{}…", request.chars().take(70).collect::<String>())
+    } else {
+        request
+    };
+    let cut_off = if runtime::inflight_path(&latest.path).exists() {
+        ", stopped mid-turn"
+    } else {
+        ""
+    };
+    Some(format!(
+        "Earlier session here ({}{cut_off}): \"{request}\"\n  /resume {} continues it with its context; /resume lists all.",
+        age_in_words(latest.modified_epoch_millis),
+        latest.id
+    ))
+}
+
 /// `/resume` without a session: a filterable list of this folder's earlier
 /// sessions, newest first, each shown by its first request with its age
 /// and size. `None` when there are none or the list is dismissed.
@@ -70,20 +120,10 @@ pub(crate) fn pick_session_to_resume(
         println!("No earlier sessions in this folder.");
         return Ok(None);
     }
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis());
     let options = sessions
         .iter()
         .map(|session| {
-            let age_secs =
-                u64::try_from(now_ms.saturating_sub(session.modified_epoch_millis) / 1000)
-                    .unwrap_or(u64::MAX);
-            let age = match age_secs {
-                s if s < 3_600 => format!("{} min ago", s / 60),
-                s if s < 86_400 => format!("{} h ago", s / 3_600),
-                s => format!("{} days ago", s / 86_400),
-            };
+            let age = age_in_words(session.modified_epoch_millis);
             (
                 session_first_request(&session.path).unwrap_or_else(|| session.id.clone()),
                 Some(format!(
@@ -215,6 +255,9 @@ pub(crate) fn delete_managed_session(path: &Path) -> Result<(), Box<dyn std::err
         return Err(format!("session file does not exist: {}", path.display()).into());
     }
     fs::remove_file(path)?;
+    // Its full transcript and a running turn's steps go with it.
+    let _ = fs::remove_file(runtime::transcript_path(path));
+    let _ = fs::remove_file(runtime::inflight_path(path));
     Ok(())
 }
 

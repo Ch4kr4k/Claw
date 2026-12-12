@@ -11,6 +11,45 @@ impl LiveCli {
         Ok(())
     }
 
+    /// For [`claw_engine::TurnControl::checkpoint`]: each step of a running
+    /// turn is written next to the session file, so killing claw (or a
+    /// crash) mid-turn loses at most the step that was running.
+    pub(crate) fn inflight_checkpoint(&self) -> Box<dyn FnMut(Vec<ConversationMessage>)> {
+        let path = self.session.path.clone();
+        let mut warned = false;
+        Box::new(move |messages| {
+            if let Err(error) = runtime::write_inflight(&path, &messages) {
+                if !std::mem::replace(&mut warned, true) {
+                    eprintln!("warning: could not save the running turn's steps: {error}");
+                }
+            }
+        })
+    }
+
+    /// The run's messages are in the session: its checkpoint is not needed.
+    pub(crate) fn clear_inflight(&self) {
+        let _ = fs::remove_file(runtime::inflight_path(&self.session.path));
+    }
+
+    /// Adds the steps of a turn that never finished (claw was killed or
+    /// crashed in it) to the session, and says so.
+    pub(crate) fn recover_inflight(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        if !runtime::inflight_path(&self.session.path).exists() {
+            return Ok(());
+        }
+        let path = self.session.path.clone();
+        let recovered = self.runtime.session_mut().recover_inflight(&path)?;
+        if recovered > 0 {
+            // The cut-off turn never reached its end-of-turn review.
+            crate::learning::mark_pending();
+            self.persist_session()?;
+            eprintln!(
+                "recovered {recovered} message(s) of a turn that was cut off (claw stopped while it ran)"
+            );
+        }
+        Ok(())
+    }
+
     pub(crate) fn record_prompt_history(&mut self, prompt: &str) {
         let timestamp_ms = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -416,6 +455,7 @@ impl LiveCli {
             id: session_id,
             path: handle.path,
         };
+        self.recover_inflight()?;
         println!(
             "{}",
             format_resume_report(
